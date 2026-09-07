@@ -1,10 +1,10 @@
 # HPmatrix：关系矩阵构建与线性系统求解
 
-HPmatrix 将系谱与基因型关系矩阵的构建、稠密矩阵求逆、CG/PCG 线性系统求解整合为 Python 脚本与函数接口。本 README 用于团队交接，说明当前实现的架构、数据约定、运行方法和验证边界。
+HPmatrix 将系谱与基因型关系矩阵的构建、可审计的稠密矩阵求逆、CG/PCG 线性系统求解整合为 Python 包、脚本与函数接口。本 README 用于团队交接，说明当前实现的架构、数据约定、运行方法和验证边界。
 
-**维护者：陈思凡 · 文档更新：2026-09-07**
+**维护者：陈思凡 · 文档更新：2026-09-08**
 
-> 当前交接状态：研究代码整合版。普通小样本公式检查与内置求逆自检通过；输入处理、H/H_D 正则化及基准测试仍有待修复事项，详见第 9 节。目录名中的 `verified` 不表示所有输入和边界场景均已验证。
+> 当前交接状态：可安装的研究预览版。模块拆分、七类矩阵的统一 Python API、三种输出格式、完整逆矩阵导出、输入契约和 canonical H/H_D 默认值已经落地；跨软件黄金数据、近交 D_A、稀疏逆、专用软件适配、求解器状态和正式性能基准仍待完成，详见第 9 节。
 
 ## 1. 功能与适用范围
 
@@ -13,18 +13,20 @@ HPmatrix 将系谱与基因型关系矩阵的构建、稠密矩阵求逆、CG/PC
 | A：系谱加性关系矩阵 | 个体、父亲、母亲三列系谱 | Tabular method，包含加性近交系数递推 | n_ped × n_ped |
 | D_A：系谱显性关系矩阵 | 已补全并排序的系谱 | 基于双亲加性关系的显性近似，对角线固定为 1 | n_ped × n_ped |
 | G：基因组加性关系矩阵 | PLINK BED/BIM/FAM | VanRaden Method 1，可加对角扰动 | n_geno × n_geno |
-| D_G：基因组显性关系矩阵 | PLINK；另有实验性 CSV 分支 | Vitezica 显性编码 | n_geno × n_geno |
+| D_G：基因组显性关系矩阵 | PLINK 或基因型 CSV | Vitezica 显性编码，可显式加对角扰动 | n_geno × n_geno |
 | E：加性 × 加性上位性关系矩阵 | G | Hadamard 积，即逐元素 `G * G` | 与 G 相同 |
 | H：单步加性关系矩阵 | A、G 及各自 ID | Martini 分块构建 | 与 A 相同 |
 | H_D：单步显性关系矩阵 | D_A、D_G 及各自 ID | 复用 H 的分块构建器 | 与 D_A 相同 |
-| 完整逆矩阵 | 数值矩阵 K | Cholesky；当前实现失败后回退到伪逆 | 与 K 相同 |
+| 完整逆矩阵 | 数值矩阵 K | 严格 Cholesky；可显式选择伪逆并返回方法、秩和残差 | 与 K 相同 |
 | CG / PCG | `matvec(v)`、右端项 b | 共轭梯度 / 预条件共轭梯度 | 解向量 x |
 
 `n_ped` 包括程序补全的缺失父母。D_A 的当前定义忽略近交对显性关系的完整影响，不应作为任意近交群体下的精确显性协方差实现。
 
 **CG/PCG 解决的是 `Kx = b`，不直接构建完整 `K⁻¹`。** 只需要预测或求解线性系统时，优先考虑求解向量；只有下游明确需要完整逆矩阵时才导出它。
 
-当前矩阵构建和直接求逆采用 CPU NumPy/SciPy 稠密运算，没有实现 GPU 后端。G/D_G 的 SNP 读取会分块，但最终仍在内存中保存完整 n×n 矩阵。
+当前矩阵构建和直接求逆采用 CPU NumPy/SciPy 稠密运算，没有实现 GPU 后端。PLINK 后端的 G/D_G 会分块读取 SNP，但最终仍在内存中保存完整 n×n 矩阵。
+
+七类原矩阵 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及各自的完整逆均可在内存中调用，并可输出 CSV、NPY+IDs 或 NPZ。流水线负责批量构建七类原矩阵；完整逆通过对象方法、`invert_matrix` 或 CLI `invert` 按需生成。
 
 ## 2. 代码架构
 
@@ -42,96 +44,103 @@ flowchart TD
     G --> H
     DA --> HD[build_hd_matrix: 复用 HMatrixBuilder]
     DG --> HD
-    A --> SAVE[save_matrix: 数组与 ID]
+    A --> SAVE[RelationshipMatrix / save_matrix]
     DA --> SAVE
     G --> SAVE
     DG --> SAVE
     E --> SAVE
     H --> SAVE
     HD --> SAVE
-    SAVE --> INV[matrix_inverse: 完整逆 / CG / PCG]
+    SAVE --> INV[invert_matrix / CLI invert: 完整逆]
+    SAVE --> SOLVE[linalg: CG / PCG]
 ```
 
-代码按三个职责层组织：
-
-1. **构建层 `build_all_matrices.py`**：数据读取、系谱整理、七类矩阵、ID 对齐、保存和命令行入口。
-2. **求解层 `matrix_inverse.py`**：可独立导入的求逆与迭代求解函数，以及残差指标、内置自检。不负责读取业务数据。
-3. **实验层**：生成模拟数据、比较 Python/R 耗时与内存、批量导出逆矩阵、生成 Word 报告。该层仍依赖原作者的目录与环境配置。
+代码已按职责拆分为可安装的 `hpmatrix` 包。根目录两个旧脚本保留公开 import、命令名称和参数位置，但 0.1 版有意修复了会改变科学结果的默认值与错误输入行为；H/H_D 旧默认需显式传 `lambda_reg=1e-4`。新实现不再继续堆入旧脚本，旧脚本偶然暴露的 `np`、`pd` 等依赖名不属于公开 API。
 
 ### 2.1 文件职责
 
 ```text
-HPmatrix_verified/
-├── build_all_matrices.py          # 构建核心、Python API 和 CLI
-├── matrix_inverse.py              # 求逆、CG/PCG、残差与自检
-├── run_benchmark.py               # 矩阵构建性能比较：HPmatrix / AGHmatrix
-├── run_inverse_benchmark.py       # 求逆性能比较：HPmatrix / R solve()
-├── save_inverse_matrices.py       # 固定十组数据的批量逆矩阵导出
-├── generate_benchmark_data.R      # SIMER 模拟数据生成
-├── generate_report.py            # 英文 Word 性能报告
-├── generate_report_cn.py         # 中文 Word 性能报告
-├── *.sbatch                      # 历史集群提交脚本，使用前需更新
-├── benchmark_data/               # 大型模拟输入，通常不纳入源码提交
-├── benchmark_results/            # 汇总、临时矩阵、报告与逆矩阵
-├── benchmark_results_perf/       # 历史性能实验目录
-├── slurm_logs/                   # 作业日志
+HPmatrix/
+├── hpmatrix/
+│   ├── pedigree.py               # 系谱读取、排序、A、D_A
+│   ├── genomic.py                # 等位基因频率、G、D_G、E
+│   ├── single_step.py            # H、H_D 与 ID 对齐
+│   ├── api.py                    # 带 ID、类型、来源与求逆诊断的稳定入口
+│   ├── linalg.py                 # 完整逆、CG/PCG、残差与自检
+│   ├── io.py                     # CSV/NPY/NPZ 矩阵、ID 与元数据读写
+│   ├── validation.py             # ID、形状、有限值与对称性契约
+│   ├── pipeline.py               # 全矩阵流水线
+│   ├── cli.py                    # 参数解析与命令分派
+│   └── __main__.py               # python -m hpmatrix
+├── build_all_matrices.py         # 旧构建 API/CLI 兼容入口
+├── matrix_inverse.py             # 旧求解 API/自检兼容入口
+├── tests/                        # characterization 与数值回归测试
+├── docs/maintenance-audit.md     # 功能、算法和性能维护审计
+├── pyproject.toml                # 包元数据、依赖与 hpmatrix 命令
 └── README.md
 ```
 
-### 2.2 主要 Python 接口
+### 2.2 推荐的 Python 接口
 
-| 接口 | 返回值 | 调用约定 |
+包级 `build_*` 函数统一返回 `RelationshipMatrix`。对象包含 `.matrix`、`.ids`、`.kind`、`.metadata`；`.save()` 保留 ID 顺序，`.inverse()` 返回同样可保存的带标签对象，并在 `.diagnostics` 中记录方法、秩、λ 与残差。
+
+```python
+from hpmatrix import build_a, build_e, build_g, build_h
+
+A = build_a("data/pedigree.txt", output_path="output/A.npz")
+G = build_g("data/geno", bending_val=0.01, output_path="output/G.npz")
+E = build_e(G, output_path="output/E.npz")
+H = build_h(A, G, tau=1.0, omega=1.0, output_path="output/H.npz")
+A_inv = A.inverse(output_path="output/A_inverse.npz")
+
+print(H.kind, H.shape, H.ids[:3])
+print(A_inv.diagnostics.method, A_inv.diagnostics.residual_frobenius)
+```
+
+| 接口 | 结果类型 | 作用 |
 |---|---|---|
-| `load_pedigree(path)` | 三列 DataFrame | 当前输入必须无表头 |
-| `renumber_pedigree(ped)` | 已补全、排序的 DataFrame | 先调用，再构建 A/D_A；可能修改传入数据 |
-| `build_a_matrix_tabular(ped)` | `(A, ids)` | 父母必须排在子女之前 |
-| `build_d_matrix_from_pedigree(ped)` | `(D_A, ids)` | 使用同样经过整理的系谱 |
-| `build_g_matrix_vanraden(prefix, bending_val=0.01, block_size=2048)` | `(G, ids)` | 建议传无扩展名的 PLINK 前缀 |
-| `build_d_matrix_vitezica(prefix, block_size=2048)` | `(D_G, ids)` | 常规使用 PLINK；CSV 分支行为不同 |
-| `build_e_matrix_hadamard(G)` | `E` | ID 直接继承 G |
-| `HMatrixBuilder(A, ids_A, G, ids_G).compute(...)` | `(H, ids_A)` | ID 统一为字符串，G 可只覆盖部分系谱个体 |
-| `build_hd_matrix(D_A, ids_DA, D_G, ids_DG, ...)` | `(H_D, ids_DA)` | 复用 H 的算法和参数 |
-| `save_matrix(K, ids, filename)` | 无 | 支持 `.csv` 和 `.npy` |
-| `run_matrix_pipeline(...)` | 无 | 按依赖顺序构建并写入磁盘 |
+| `build_a(pedigree)` | `RelationshipMatrix(kind="A")` | 从路径或 DataFrame 构建 A |
+| `build_da(pedigree)` | `RelationshipMatrix(kind="D_A")` | 构建当前非近交定义的 D_A |
+| `build_g(prefix, bending_val=0.01, block_size=2048)` | `RelationshipMatrix(kind="G")` | 从 PLINK 前缀构建 G |
+| `build_dg(source, block_size=2048, bending_val=0)` | `RelationshipMatrix(kind="D_G")` | 从 PLINK 前缀或 CSV 构建 D_G；两种后端默认都不加 ridge |
+| `build_e(G)` | `RelationshipMatrix(kind="E")` | 接受带标签对象、`(matrix, ids)` 或显式带 IDs 的数组 |
+| `build_h(A, G, ...)` | `RelationshipMatrix(kind="H")` | 校验输入类型与 ID 后构建 H |
+| `build_hd(D_A, D_G, ...)` | `RelationshipMatrix(kind="H_D")` | 校验输入类型与 ID 后构建 H_D |
+| `invert_matrix(K, ...)` / `artifact.inverse()` | `RelationshipMatrix(kind="*_inverse")` | 对任一类矩阵构建可审计的完整逆 |
+| `load_relationship_matrix(path, kind=None)` | `RelationshipMatrix` | 读取 CSV、NPY 或 NPZ；NPZ 会恢复类型、来源和逆诊断 |
 
-H 会取 A/G 的共同 ID 计算基因型块，输出顺序保持 A 的 ID 顺序；仅在 G 中、未在 A 中出现的个体不会加入 H。调用前应核对覆盖率，避免遗漏个体。
+`pedigree.py`、`genomic.py`、`single_step.py` 和 `linalg.py` 中返回裸数组或 `(matrix, ids)` 的低层函数继续保留，供旧代码和算法级调用使用。`save_matrix`、`run_matrix_pipeline`、`validate_relationship_matrix` 与 `invert_spd` 也仍是公开兼容入口。
+
+H 要求 G 的所有 ID 都存在于 A 中，允许 G 只覆盖部分系谱个体；计算时按 A 的顺序重排 G，输出顺序保持 A 的 ID 顺序。
 
 ## 3. 环境与依赖
 
-当前是直接运行脚本的工程，尚未提供 `pyproject.toml`、安装命令入口或锁定依赖文件。
+项目现已提供 `pyproject.toml`。核心安装不强制引入 PLINK 读取器；构建 G/D_G 时再安装 `plink` extra。
 
 | 用途 | 依赖 |
 |---|---|
-| A、D_A、H、H_D、求逆与求解 | Python、NumPy、pandas、SciPy |
+| 仅 `matrix_inverse.py` / `hpmatrix.linalg` 求逆与求解 | Python、NumPy、SciPy |
+| A、D_A、H、H_D、CSV/NPY/NPZ I/O 与统一 CLI | 另需 pandas（完整核心包会安装） |
 | PLINK G/D_G 构建 | 另需 `pysnptools` |
-| Python 基准测试 | 另需 `bed-reader`，Linux `/usr/bin/time` |
-| R 构建参考 | R、AGHmatrix、data.table |
-| 模拟数据生成 | R、simer |
-| Word 报告 | Python `python-docx` |
+| 测试 | 另需 `pytest` |
+| 后续跨软件参考 | R、AGHmatrix；或 HPC4 的 HIBLUP/BLUPF90 Module |
 
-2026-09-07 小规模检查的环境为 Python 3.12.12、NumPy 2.3.5、SciPy 1.16.3、pandas 2.3.3。这是实测环境记录，不是最低版本要求，也不代表其他版本已测试。
-
-在普通 Linux 工作站上，可在已有项目虚拟环境内安装核心依赖：
+在普通工作站上建议使用项目隔离环境：
 
 ```bash
-python -m pip install numpy pandas scipy pysnptools
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -e ".[test]"
+python -m pytest -q
+
+# 需要从 PLINK BED/BIM/FAM 构建 G 或 D_G 时：
+python -m pip install -e ".[plink,test]"
 ```
 
-HPC4 使用已有公共模块，无需修改公共环境。登录 HOM03 后，从自己的项目叶目录申请计算资源：
+`pyproject.toml` 中的版本是当前兼容下限声明；GitHub CI 覆盖 Linux 上的 Python 3.10、3.12 和 3.13，并从构建后的 wheel 外部检查新旧入口。本轮在本地 Python 3.12 环境通过 367 项测试；真实 PLINK fixture 和 Windows/macOS CI 仍未进入支持矩阵。
 
-```bash
-# 原作者目录；接手者改为自己的代码目录
-cd /home/chensifan/HET01/HPmatrix_verified
-srun --partition=het01 --cpus-per-task=1 --mem=2G --time=00:15:00 --pty bash -l
-
-# 以下在分配的计算节点 shell 内执行
-source /opt/Modules/current/init/bash
-module purge
-module load ifblup
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-```
-
-以上资源用于小样例与自检。实际任务按个体数、SNP 数和同时驻留的矩阵数申请资源。下文计算命令均在工作站或 Slurm allocation 内运行，HOM03 登录 shell 用于编辑和提交任务。
+HPC4 只用于本地黄金测试通过后的规模、病态矩阵和跨软件验证。所有连接、提交和控制只经 HOM03；分区、资源和 Module 在每次提交前动态发现，重任务不得在登录 shell 运行。详见 `docs/maintenance-audit.md` 第 8 节。
 
 ## 4. 输入输出约定
 
@@ -162,21 +171,23 @@ data/geno.fam
 
 命令行传 `--bfile data/geno`。内部使用 `pysnptools.Bed(..., count_A1=False)` 读取 0/1/2 剂量，缺失读为 NaN；取 FAM 中 IID 作为输出 ID，FID 不纳入匹配键，因此 IID 需要跨家系唯一。
 
-G/D_G 按 2048 个 SNP 一块读取（可从 Python API 修改），两者会各自读取数据和计算频率。目前没有统一的标记过滤流程；使用前应去掉全缺失位点，并确认保留了有变异的位点。
+G 与 PLINK 后端的 D_G 按 2048 个 SNP 一块读取（可从 Python API 修改），两者会各自读取数据和计算频率；D_G 的 CSV 后端当前整表读取。输入剂量必须为 `0/1/2/NaN`；全缺失位点会从分子和缩放分母同时排除，全数据无多态信息时明确报错。MAF、call rate、HWE、外部频率和标记权重仍应在上游完成。
 
 ### 4.3 矩阵格式
 
 | 文件 | 内容 |
 |---|---|
 | `A.csv` | 第一列为行 ID，表头为列 ID，其余为矩阵数值 |
-| `A.npy` | 数值数组 |
-| `A_ids.npy` | 与 `A.npy` 行列顺序一致的 ID 数组 |
+| `A.npy` + `A_ids.npy` | 数值数组与同名 ID sidecar，适合高效数值交换 |
+| `A.npz` | 单文件保存 `matrix`、`ids` 与版本化 JSON 元数据 |
 
-**交接与后续计算优先使用 NPY，并同时保存 `_ids.npy`。** 当前 CSV 读取会丢失纯数字 ID 的前导零，并忽略列标签顺序；CSV 更适合人工查看，尚不适合作为任意 ID 的可靠往返格式。
+**可复现交接和逆矩阵归档优先使用 NPZ。** 它会保存矩阵类型、构建参数、复合矩阵的上游来源以及逆矩阵诊断。NPY 更适合只需要数值与 ID 的快速交换；CSV 适合小矩阵检查和通用文本互操作。三种格式读取时都会检查矩阵与 ID，CSV 还要求行列标签完全相同且顺序一致。CSV/NPY 不嵌入构建元数据：`RelationshipMatrix.save()` 只输出数值与 ID；若直接向低层 `save_matrix(..., metadata=...)` 请求这两种格式，则会明确报错，避免误以为 metadata 已被保存。
 
 所有下游矩阵运算都应先按 ID 对齐，再检查形状、有限值与对称性。
 
 ## 5. 快速开始与命令行用法
+
+下列示例使用安装后提供的 `hpmatrix` 命令；`python -m hpmatrix` 等价。根目录 `python build_all_matrices.py` 仍作为旧命令兼容入口。
 
 ### 5.1 最小可运行示例：系谱 → A → 自检
 
@@ -191,14 +202,16 @@ cat > handoff_demo/input/pedigree.txt <<'PED'
 4 1 2
 PED
 
-python build_all_matrices.py build_A \
+hpmatrix build_A \
   --pedigree handoff_demo/input/pedigree.txt \
-  --out handoff_demo/output/A.npy
+  --out handoff_demo/output/A.npz
 
-python matrix_inverse.py
+hpmatrix invert \
+  --matrix handoff_demo/output/A.npz \
+  --out handoff_demo/output/A_inverse.npz
 ```
 
-结果是 `handoff_demo/output/A.npy` 与 `A_ids.npy`。此例按 ID `1,2,3,4` 排序，A 应为：
+结果是两个各自包含矩阵、ID 与元数据的 NPZ 文件。此例按 ID `1,2,3,4` 排序，A 应为：
 
 ```text
 1.0  0.0  0.5  0.5
@@ -207,7 +220,7 @@ python matrix_inverse.py
 0.5  0.5  0.5  1.0
 ```
 
-自检成功时末尾输出 `[OK] 全部通过`。该自检检查随机 SPD 矩阵的 Cholesky、CG 和 PCG，不覆盖七类矩阵的完整构建流程。
+逆文件会记录 Cholesky/伪逆方法、λ、秩和残差。另可运行 `python matrix_inverse.py` 执行随机 SPD 矩阵的 Cholesky、CG 和 PCG 自检；它不替代七类矩阵的完整测试套件。
 
 ### 5.2 单独构建各类矩阵
 
@@ -216,114 +229,108 @@ python matrix_inverse.py
 ```bash
 mkdir -p output
 
-python build_all_matrices.py build_A \
-  --pedigree data/pedigree.txt --out output/A.npy
+hpmatrix build_A \
+  --pedigree data/pedigree.txt --out output/A.npz
 
-python build_all_matrices.py build_DA \
-  --pedigree data/pedigree.txt --out output/DA.npy
+hpmatrix build_DA \
+  --pedigree data/pedigree.txt --out output/DA.npz
 
-python build_all_matrices.py build_G \
-  --bfile data/geno --bending 0.01 --out output/G.npy
+hpmatrix build_G \
+  --bfile data/geno --bending 0.01 --out output/G.npz
 
-# build_D 对应基因组显性 D_G；build_DA 对应系谱显性 D_A
-python build_all_matrices.py build_D \
-  --bfile data/geno --out output/DG.npy
+# build_DG 是规范名称；旧命令 build_D 仍保留一个兼容周期
+hpmatrix build_DG \
+  --bfile data/geno --bending 0 --out output/DG.npz
 
-python build_all_matrices.py build_E \
-  --gmatrix output/G.npy --out output/E.npy
+hpmatrix build_E \
+  --gmatrix output/G.npz --out output/E.npz
 
-python build_all_matrices.py build_H \
-  --amatrix output/A.npy --gmatrix output/G.npy \
-  --tau 1.0 --omega 1.0 --out output/H.npy
+hpmatrix build_H \
+  --amatrix output/A.npz --gmatrix output/G.npz \
+  --tau 1.0 --omega 1.0 --lambda_reg 0 \
+  --out output/H.npz
 
-python build_all_matrices.py build_HD \
-  --damatrix output/DA.npy --dgmatrix output/DG.npy \
-  --tau 1.0 --omega 1.0 --out output/HD.npy
+hpmatrix build_HD \
+  --damatrix output/DA.npz --dgmatrix output/DG.npz \
+  --tau 1.0 --omega 1.0 --lambda_reg 0 \
+  --out output/HD.npz
 ```
 
-H/H_D 命令展示当前接口，解释结果时需要考虑第 9 节的正则化问题。E 使用传入的 G，因此这里得到的是含 `0.01 I` 扰动的 G 的逐元素平方。
+H/H_D 默认不再隐式正则化 A22/G22，符合当前选定的 Martini 分块公式。E 使用传入的 G，因此这里得到的是含 `0.01 I` 扰动的 G 的逐元素平方。
 
 ### 5.3 一次构建全部矩阵
 
 ```bash
-python build_all_matrices.py run_all \
+hpmatrix run_all \
   --pedigree data/pedigree.txt \
   --bfile data/geno \
   --out_prefix output/matrix \
-  --bending 0.01 --tau 1.0 --omega 1.0
+  --output-format npz --bending 0.01 --dg-bending 0 \
+  --tau 1.0 --omega 1.0
 ```
 
-输出后缀为 `_A.csv`、`_DA.csv`、`_G.csv`、`_DG.csv`、`_E.csv`、`_H.csv`、`_HD.csv`。**当前 `run_all` 固定输出 CSV，没有全流程 NPY 开关**；需要保留任意字符串 ID 时，使用上一节的单矩阵 NPY 命令。
+输出为 `_A.npz`、`_DA.npz`、`_G.npz`、`_DG.npz`、`_E.npz`、`_H.npz`、`_HD.npz`。`--output-format` 可统一选择 `csv`、`npy` 或 `npz`，默认仍为 `csv`；正式归档建议显式选择 `npz`。
 
 也可自动识别输入：
 
 ```bash
-python build_all_matrices.py run_smart \
+hpmatrix run_smart \
   --input data/pedigree.txt data/geno.bed \
-  --out_prefix output/matrix
+  --out_prefix output/matrix --output-format npz
 ```
 
-`run_smart` 主要依赖扩展名进行识别；明确知道输入类型时，优先使用 `run_all` 或单矩阵命令。当前流程可能在缺失输入时跳过步骤并正常返回，运行后需核对预期产物。
+`run_smart` 主要依赖扩展名进行识别；明确知道输入类型时，优先使用 `run_all` 或单矩阵命令。流水线会在创建目录或写文件前检查输入：无输入、缺失系谱、不完整的 PLINK `.bed/.bim/.fam` 三件套，以及无法产生任何结果的配置都会明确失败。合法的 pedigree-only、PLINK-only 和 CSV-only D_G 部分流水线仍受支持。
 
-查看参数：`python build_all_matrices.py --help` 或 `python build_all_matrices.py build_H --help`。
+查看参数：`hpmatrix --help` 或 `hpmatrix build_H --help`。
 
 ### 5.4 参数含义
 
 | 参数 | 默认值 | 作用 |
 |---|---|---|
 | G 的 `bending_val` / CLI `--bending` | 0.01 | 构建完 G 后加 `bending × I` |
+| D_G 的 `bending_val` / CLI `--bending`、流水线 `--dg-bending` | 0 | 构建完 D_G 后显式加 `bending × I`；CSV 与 BED 语义一致 |
 | `tau` / `--tau` | 1.0 | H/H_D 中基因组块逆的权重 |
 | `omega` / `--omega` | 1.0 | H/H_D 中系谱块逆的权重 |
-| H/H_D 的 `lambda_reg` | 1e-4 | 在内部求逆前对 A22/G22 加对角正则化 |
-| `--use_float32` | 不启用 | H/H_D 将输入转为 float32；中间仍有 float64 运算，精度和内存需实测 |
+| H/H_D 的 `lambda_reg` / `--lambda_reg` | 0 | canonical 公式；正值显式启用旧版 A22/G22 双块 ridge 兼容行为 |
+| `--use_float32` | 不启用 | H/H_D 使用局部 float32 工作矩阵；不污染 builder，部分逆/中间量仍为 float64，收益需实测 |
 | `block_size` | 2048 | G/D_G 每次读取的 SNP 数，仅 Python API 提供 |
+| 流水线 `--output-format` | `csv` | 一次选择七类矩阵的 `csv`、`npy` 或 `npz` 输出 |
 
-H/H_D 的 CLI 当前把 `lambda_reg=1e-4` 写死，没有 `--lambda_reg` 参数。需要控制它时，应通过 Python 调用 `compute(lambda_reg=...)`；这是现有接口行为，不表示正则化问题已经修复。
+旧版 H/H_D 默认结果需要复现时，明确传 `--lambda_reg 1e-4`。旧 CSV D_G 的固定 ridge 结果可用 `bending_val=0.001` 或 `--bending 0.001` 重现；当前 CSV/BED 默认均为 0。上述兼容值都不应被解释为 canonical 默认值。
 
-`build_all_matrices.py` 顶部另有 `CONFIG`。默认 `enabled=False`；改为 True 后程序优先执行内部配置，忽略正常 CLI 分派。团队交接建议保持 False，以命令行或函数参数传入路径。
+旧模块 `build_all_matrices.py` 继续导出共享的 `CONFIG`。默认 `enabled=False`；调用前把 `CONFIG["enabled"]` 改为 True 后，程序优先执行内部配置并忽略正常 CLI 分派。新代码也可从 `hpmatrix.CONFIG` 访问同一个字典；团队交接建议保持 False，以命令行或函数参数传入路径。
 
 ## 6. 求逆与 CG/PCG 用法
 
-求解模块没有通用的“读入文件并求逆”CLI。直接执行 `python matrix_inverse.py` 只运行自检，业务调用应 import 函数。
+完整逆既可通过带标签 Python API，也可通过 `hpmatrix invert` 从 CSV、NPY 或 NPZ 输入直接生成。直接执行 `python matrix_inverse.py` 仍只运行旧自检。
 
-### 6.1 从 A.npy 计算并保存完整逆矩阵
+### 6.1 计算并保存完整逆矩阵
 
-在第 5.1 节示例完成后，将以下内容保存为项目根目录的 `inverse_example.py`，执行 `python inverse_example.py`：
+Python API 会保留矩阵类型、ID、上游来源和数值诊断：
 
 ```python
-import numpy as np
-from matrix_inverse import safe_inv_spd, residual_metrics
+from hpmatrix import load_relationship_matrix
 
-base = "handoff_demo/output/A"
-K = np.load(base + ".npy").astype(np.float64)
-ids = np.load(base + "_ids.npy").astype(str)
-assert K.shape == (len(ids), len(ids))
-assert len(set(ids)) == len(ids)
-assert np.isfinite(K).all()
-assert np.allclose(K, K.T, rtol=1e-10, atol=1e-12)
-
-# 此示例 A 正定，求原矩阵的逆。非零 lambda 表示求 K+lambda*I 的逆。
-lam = 0.0
-K_target = K + lam * np.eye(len(ids))
-np.linalg.cholesky(K_target)  # 先确认本例满足 SPD 条件
-K_inv = safe_inv_spd(K, lambda_reg=lam)
-metrics = residual_metrics(K_target, K_inv)
-print(metrics)
-if metrics["frobenius"] > 1e-8:
+A = load_relationship_matrix("handoff_demo/output/A.npz")
+A_inv = A.inverse(output_path="handoff_demo/output/A_inverse.npz")
+diag = A_inv.diagnostics
+print(diag.method, diag.rank, diag.residual_frobenius)
+if diag.residual_frobenius > 1e-8:
     raise RuntimeError("本小样例的逆矩阵残差超过阈值")
-
-np.savez_compressed(
-    "handoff_demo/output/A_inv.npz",
-    inv=K_inv,
-    ids=ids,
-    lambda_reg=lam,
-    matrix_type="A",
-)
 ```
 
-必须针对**实际被求逆的矩阵**验证残差。`safe_inv_spd` 默认 `lambda_reg=1e-4`，并非默认求原始 K 的精确逆。上述阈值用于小样例；大规模或病态问题需结合维度与条件数设定标准。
+等价 CLI 为：
 
-当前 `safe_inv_spd` 在 Cholesky 失败时静默返回伪逆，不能仅凭“函数没有报错”判断求逆成功。
+```bash
+hpmatrix invert \
+  --matrix handoff_demo/output/A.npz \
+  --out handoff_demo/output/A_inverse.npz \
+  --lambda_reg 0 --fallback raise
+```
+
+输入为 CSV/NPY 时没有可推断的矩阵类型，可额外传 `--matrix-name A`。严格接口会检查非空方阵、有限实数和对称性，默认 `lambda_reg=0`、`fallback="raise"`；确实需要 Moore–Penrose 伪逆时须显式传 `fallback="pinv"`。结果中的残差针对**实际被求逆的矩阵**（含显式 ridge）计算。上述阈值用于小样例；大规模或病态问题需结合维度与条件数设定标准。
+
+低层 `invert_spd` 返回 `InverseResult`，适合只处理裸数组的调用。`safe_inv_spd` 仅作为旧 API 兼容入口：它仍默认 `lambda_reg=1e-4`、返回裸数组并在 Cholesky 失败时回退伪逆；新代码不要用它推断求逆方法。
 
 ### 6.2 求解 Kx = b，不显式生成完整逆
 
@@ -355,47 +362,21 @@ print("CG:", x_cg, iterations_cg, relative_residual(K, x_cg, b))
 
 两种方法都要求算子满足对称正定条件。PCG 此处使用 Jacobi 预条件子，即按矩阵对角元缩放。已有稀疏矩阵或无矩阵算子时，也可传入相应 `matvec`，但构建模块本身不会自动把稠密矩阵转换成无矩阵表示。
 
-当前返回的是 `(x, 迭代次数, 相对残差)`，尚无独立的收敛状态码；零右端项和提前中断时返回残差可能不正确，应独立核对真实残差。
+当前返回的是 `(x, 迭代次数, 相对残差)`；零右端项会直接返回 0，其他退出路径会额外调用一次 `matvec(x)` 重算真实残差。接口仍没有独立的收敛/breakdown 状态码，生产流程需同时检查迭代次数、残差和有限性。
 
 ## 7. 集群批处理与资源
 
-在项目根目录保存下面的 `smoke.sbatch`，先验证环境与核心自检：
+普通自检和小矩阵公式回归应先在本地完成。只有本地门槛通过后，才把明确的源码清单同步到 HPC4，以不可变 run ID 通过 HOM03 提交单节点 `sbatch` 作业。每次运行都要保存源码与数据哈希、运行时、精确命令、Slurm 状态、进程退出、科学验证结果和资源证据；重试使用新的 run ID，不覆盖旧证据。
 
-```bash
-#!/usr/bin/env bash
-#SBATCH --job-name=hpmatrix-smoke
-#SBATCH --partition=het01
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=2G
-#SBATCH --time=00:05:00
-#SBATCH --output=slurm-%x-%j.out
-#SBATCH --error=slurm-%x-%j.err
-set -euo pipefail
-
-source /opt/Modules/current/init/bash
-module purge
-module load ifblup
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-cd "$SLURM_SUBMIT_DIR"
-python matrix_inverse.py
-```
-
-在 HOM03 提交并查看状态：
-
-```bash
-sbatch smoke.sbatch
-squeue -u "$USER"
-# 把 12345 替换为 sbatch 返回的实际作业编号
-sacct -X -j 12345 -o JobID,State,Elapsed,ExitCode
-```
-
-输出日志位于提交目录的 `slurm-hpmatrix-smoke-<作业编号>.out/.err`。接入自己的业务命令时，每个作业内都应重新初始化 Modules，并按实际任务调整资源。
+分区、节点状态、账户/QoS、内存和时限必须在提交前动态发现。计算优先与数据来源共置；HET01 来源数据通常候选 `het01`，HOM02 来源数据通常候选 `hom02`，但候选名不能替代实时检查。每个作业内重新初始化 Modules，并记录实际解析到的 Python 与依赖。登录节点只用于检查、同步、提交和监控。
 
 float64 单个 n×n 矩阵需要约 `8*n*n` 字节：10,000×10,000 约 0.8 GB，50,000×50,000 约 20 GB。实际峰值更高，因为同时存在输入、分解、逆、ID 对齐切片和中间矩阵。SNP 分块只能降低基因型读取的临时内存，不能消除最终 n² 存储。
 
 数据主要在 HET01 时可选择 het01；高内存 CPU 任务按集群规则考虑 hom02。目录中的旧 `.sbatch` 使用已不存在的 `debug` 分区、个人环境及固定路径，不能直接作为当前可运行模板。
 
-## 8. 基准测试与报告工作流
+## 8. 历史基准测试与报告工作流（当前快照未包含）
+
+当前 Git 快照不包含下图提到的 `run_benchmark.py`、R 数据生成器、报告脚本、数据或历史 Slurm 脚本，因此这条工作流现在不能从本仓库复现。下图只保留为旧实验设计线索，不能视为可运行交付物。
 
 ```text
 SIMER 生成模拟数据
@@ -408,18 +389,7 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 两张 summary.csv → generate_report.py / generate_report_cn.py → Word 报告
 ```
 
-实验设计包含十组数据：固定 20k SNP、个体数 1k/3k/5k/8k/10k；固定 5k 个体、SNP 数 5k/10k/20k/50k/100k。模拟器当前配置为单代基础群，不能充分覆盖复杂亲缘或近交。
-
-接手时先处理以下配置，再在 Slurm 内运行实验脚本：
-
-- Python 实验脚本的 `HP_VERIFIED`、`DATA_BASE`、`OUT_DIR`；R 和报告脚本也有独立的固定路径。
-- Rscript 路径与 R 包环境。HPC4 可通过 `env/r-breeding/4.5` 提供 AGHmatrix，模拟数据使用对应 SIMER 环境；更换机器时应重新记录版本。
-- SIMER 系谱的表头、真实 ID 对齐、Python/R 正则化和缺失值处理的一致性。
-- 双方统计口径、重复次数、线程数和正确性检查。
-
-当前 benchmark 测量性能，没有执行完整逐元素准确性验证；报告里的固定加速倍数也不能随着新结果自动更新。现有结果适合留作历史实验记录，不应直接作为发布性能承诺。
-
-`save_inverse_matrices.py` 是固定数据集的实验脚本，模块顶层会启动批量任务，**不要把它当通用库 import**。它目前只保存逆数组，没有保存 ID；通用导出应采用第 6.1 节同时保存 ID 的方式。
+旧实验设计包含十组数据：固定 20k SNP、个体数 1k/3k/5k/8k/10k；固定 5k 个体、SNP 数 5k/10k/20k/50k/100k。其模拟器据文档为单代基础群，不能覆盖复杂亲缘或近交。重建基准前必须先统一 Python/R 的样本、ID、marker QC、频率、正则化、线程数、计时边界和逐元素正确性门槛；历史加速倍数不作为发布承诺。
 
 ## 9. 验证记录与已知限制
 
@@ -429,29 +399,32 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 - 2026-09-07：在 HET01 的 Slurm 作业 5469 中进行 16 项补充检查。原求逆自检通过，Cholesky 残差 Frobenius 范数约 `1.36e-11`；PCG/CG 对参考解的相对误差约 `5.50e-13` / `6.28e-13`。
 - 四个体系谱的 A 与手算一致，全同胞 D_A 为 0.25；无缺失小型基因型的 G/D_G 与直接公式一致。
 - 未重跑全部大规模基准，也未把补充小样例检查扩展解释为任意数据的精度保证。
+- 2026-09-08：完成首轮模块拆分和带标签 API/输出契约。本地 367 项测试覆盖新旧导出与签名、A/D_A/G/D_G/E/H/H_D、七类完整逆、CSV/NPY/NPZ 往返、CLI、流水线、输入错误和求解自检。
 
-文档示例实测：第 5.1 节的四个体 A 构建与第 6 节的完整逆、CG/PCG 示例已在 HET01 allocation 中运行通过；四个体 A 的逆残差 Frobenius 范数为 `6.47e-16`，示例 CG/PCG 的真实相对残差约 `4.97e-17`。
+历史数值样例曾在 HET01 allocation 中运行通过：四个体 A 的逆残差 Frobenius 范数为 `6.47e-16`，示例 CG/PCG 的真实相对残差约 `4.97e-17`。当前第 5.1/6.1 节的 NPZ 与带标签 API 工作流由本地自动化测试覆盖，尚未借此声称新的集群规模结论。
 
-### 9.2 待修复事项
+### 9.2 当前限制与本轮已解决项
 
-| 优先级 | 当前行为 | 使用影响 / 后续处理 |
+| 状态 | 行为 | 使用影响 / 后续处理 |
 |---|---|---|
-| 高 | 系谱按无表头读取 | SIMER 表头产生 `index/sir/dam` 三个虚假个体；历史表中 1,000 个体的 A/H 为 1,003 维。需修读取并重建受影响结果 |
-| 高 | CSV 推断 ID 类型且不检查列顺序 | `001` 变为 `1`，可能错配个体；优先 NPY，后续统一可靠读写 |
-| 高 | Cholesky 失败静默回退伪逆 | 不能把返回值一概视为精确逆；增加显式策略、方法状态与残差检查 |
-| 高 | H/H_D 混用正则化块逆与原始 A22 | 不再保证标准分块逆关系；明确正则化模型并增加非平凡系谱测试 |
-| 高 | Python/R 性能统计范围与 ID 对齐不同 | 加速比和内存比需要统一口径后重测 |
-| 中 | 全缺失 SNP 进入分母、全单态 G 分母为零 | 可能改变缩放或产生 NaN；增加质量控制与明确报错 |
-| 中 | D_G 的 CSV 支路固定加 `0.001 I`，普通 mean 不处理 NaN | 同数据 CSV/BED 输出不一致；合并实现并公开正则化参数 |
-| 中 | CG/PCG 可能返回错误的结束残差 | 独立验证真实残差，补充收敛/中断状态 |
-| 中 | 输入缺失可能跳过步骤并正常退出 | 上游流程需检查产物；后续改为可靠异常与退出码 |
-| 中 | H 构建器整数 ID 可能触发 KeyError | 目前先统一为字符串；后续在入口校验类型、重复与覆盖率 |
+| 已解决 | 已知 `index/sir/dam` 等系谱表头 | 现在明确拒绝；重复 ID、自亲、任意亲子环和未前置父母也会在构矩阵前报错 |
+| 已解决 | CSV/NPY/NPZ 矩阵与 ID 契约 | 保留文本 ID，检查 ID 唯一性、行列顺序、形状、有限值和对称性；NPZ 另保存版本化元数据 |
+| 已解决 | 七类矩阵和完整逆缺少统一应用接口 | `RelationshipMatrix`、七个 `build_*`、`invert_matrix`、CLI `invert` 及三格式流水线已覆盖 |
+| 已解决 | 严格完整逆 | `invert_spd` 默认失败即报错；显式伪逆会返回方法、秩、λ 和真实目标残差 |
+| 已解决 | H/H_D 隐式 `1e-4` 双块 ridge | canonical 默认改为 0；旧结果通过显式 `--lambda_reg 1e-4` 可复现 |
+| 已解决 | 全缺失/非法/无信息 SNP | 全缺失位点不进入分母，非法剂量和零信息集合明确报错 |
+| 待处理 | Python/R 性能统计范围与 ID 对齐不同 | 加速比和内存比需要统一口径后重测 |
+| 已解决 | D_G 的 CSV/BED ridge 语义不同 | 两个后端统一为显式 `bending_val`，默认 0；旧 CSV 结果可显式传 0.001 复现 |
+| 待处理 | D_A 仅是非近交定义 | 近交群体需方法限定、警告和另行验证的完整定义 |
+| 部分解决 | CG/PCG 终止契约不完整 | 真实退出残差已重算；仍需增加结构化收敛/breakdown 状态和输入域校验 |
+| 已解决 | pipeline 输入缺失或配置无法产生产物 | 无输入抛 `ValueError`；缺失系谱/PLINK 三件套抛 `FileNotFoundError`；CSV 仅在 `build_de=True` 时作为 D_G 输入 |
+| 待处理 | 无稀疏 A 逆、H 逆校正块及目标软件格式 | 这是下一批性能与 BLUPF90/HIBLUP/ASReml 兼容工作的重点 |
 
-修复建议顺序：**输入与 ID → 数值语义 → 回归测试 → 基准统计 → 工程打包与持续集成**。文档描述的是当前实现，上表的问题尚未因编写 README 而修复。
+后续顺序：**数值变换分层与外部频率 → 稀疏逆与软件适配 → CG/PCG 状态 → 同口径性能基准 → 稳定版发布**。BLAS 负责的矩阵乘法和 LAPACK 分解继续复用 NumPy/SciPy；优化重点是算法路径、内存副本、稀疏表示和 I/O。
 
 ## 10. 团队仓库交接范围
 
-建议纳入源码仓库：核心模块、README、依赖声明、少量合成测试数据、回归测试，以及去除个人路径后的实验与集群模板。依赖声明和自动化回归测试目前仍需补充。
+当前已纳入核心模块、README、依赖声明、小型回归测试、Linux 多版本 CI 和 wheel 外部烟测。CSV/NPY/NPZ 是通用数值交换格式，并不等于 BLUPF90、HIBLUP 或 ASReml 的专用适配器。下一步应补充稳定的合成 PLINK fixture、目标软件端到端测试、Windows/macOS CI、贡献指南、算法来源和许可证；许可证须由维护者选择，当前仍阻断正式开源发布。
 
 建议排除大型模拟输入、生成矩阵、日志、环境与缓存。可在团队现有 `.gitignore` 中合并以下条目：
 
@@ -469,6 +442,6 @@ slurm-*.err
 handoff_demo/
 ```
 
-不要全局忽略全部 CSV/NPY，后续的小型回归样例可能需要提交。上传前按团队仓库约定补充贡献者、算法与代码来源、许可证信息，并记录验证所用的代码版本。
+不要全局忽略全部 CSV/NPY/NPZ，后续的小型回归样例可能需要提交。正式发布前按团队仓库约定补充贡献者、算法与代码来源、许可证信息，并记录验证所用的代码版本。
 
-交接时建议按以下顺序演示：运行第 5.1 节样例 → 查看 A 和 ID → 运行第 6 节求逆与求解 → 说明架构与 H 的 ID 对齐 → 一起确认第 9 节待修复事项。
+交接时建议按以下顺序演示：用 `RelationshipMatrix` 构建 A/G/H → 重载 NPZ 并检查来源 → 用 `.inverse()` 或 CLI `invert` 导出逆 → 演示 pipeline 三种格式 → 一起确认第 9 节剩余限制。

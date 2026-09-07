@@ -1,0 +1,608 @@
+"""Dense inversion, CG/PCG solvers, and numerical diagnostics for HPmatrix.
+
+``invert_spd`` is the strict public numerical kernel: it validates the matrix,
+requires an explicit pseudo-inverse fallback, and reports rank and residuals.
+``safe_inv_spd`` preserves the historical regularization/fallback contract for
+legacy callers.  The repository tests are the reproducible source of current
+correctness claims; older cluster measurements are retained only as historical
+context in ``README.md`` and ``docs/maintenance-audit.md``.
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+import scipy.linalg
+
+FallbackStrategy = Literal["raise", "pinv"]
+_VALIDATION_BLOCK_SIZE = 512
+
+
+@dataclass(frozen=True)
+class InverseResult:
+    """Structured result returned by :func:`invert_spd`.
+
+    ``residual_frobenius`` and ``residual_max`` describe
+    ``(matrix + lambda_reg * I) @ inverse - I``.  A rank-deficient pseudo-
+    inverse therefore has a non-zero identity residual even when it satisfies
+    the Moore-Penrose identities.
+    """
+
+    inverse: np.ndarray
+    method: Literal["cholesky", "pinv"]
+    lambda_reg: float
+    fallback: FallbackStrategy
+    fallback_used: bool
+    rank: int
+    residual_frobenius: float
+    residual_max: float
+
+
+__all__ = [
+    "InverseResult",
+    "invert_spd",
+    "safe_inv_spd",
+    "cg_solve",
+    "pcg_solve",
+    "jacobi_precond_from_diag",
+    "residual_metrics",
+    "relative_residual",
+    "solution_error",
+    "run_self_check",
+]
+
+
+# Dense Cholesky/pseudo-inverse kernels.  Current guarantees are exercised by
+# tests/test_linalg.py; historical cluster evidence is documented separately.
+
+
+def _validated_regularization(lambda_reg: float) -> float:
+    """Return a finite, non-negative diagonal regularization value."""
+    if isinstance(lambda_reg, (bool, np.bool_)):
+        raise TypeError("lambda_reg must be a finite real number")
+    try:
+        regularization = float(lambda_reg)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TypeError("lambda_reg must be a finite real number") from exc
+    if not np.isfinite(regularization):
+        raise ValueError("lambda_reg must be finite")
+    if regularization < 0:
+        raise ValueError("lambda_reg must be non-negative")
+    return regularization
+
+
+def _validated_symmetry_tolerance(symmetry_tol: float) -> float:
+    """Return a finite, non-negative absolute symmetry tolerance."""
+    if isinstance(symmetry_tol, (bool, np.bool_)):
+        raise TypeError("symmetry_tol must be a finite non-negative number")
+    try:
+        tolerance = float(symmetry_tol)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TypeError("symmetry_tol must be a finite non-negative number") from exc
+    if not np.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("symmetry_tol must be finite and non-negative")
+    return tolerance
+
+
+def _validated_matrix_array(mat: np.ndarray) -> np.ndarray:
+    """Return an array after validating matrix shape and real-valuedness."""
+    array = np.asarray(mat)
+    if array.ndim != 2:
+        raise ValueError(f"mat must be two-dimensional; got ndim={array.ndim}")
+    if array.shape[0] != array.shape[1]:
+        raise ValueError(f"mat must be square; got shape={array.shape}")
+    if array.shape[0] == 0:
+        raise ValueError("mat must be non-empty")
+    if np.iscomplexobj(array):
+        raise TypeError("mat must contain real values")
+    return array
+
+
+def _matrix_work_copy(array: np.ndarray) -> np.ndarray:
+    """Return an owned floating-point work buffer for a validated array."""
+    try:
+        dtype = np.result_type(array.dtype, np.float32)
+    except TypeError as exc:
+        raise TypeError("mat must contain real numeric values") from exc
+    if not np.issubdtype(dtype, np.floating):
+        dtype = np.dtype(np.float64)
+    try:
+        # Own one output buffer so tolerance-level symmetrization and diagonal
+        # regularization never mutate the caller's matrix.
+        return np.array(array, dtype=dtype, copy=True)
+    except (TypeError, ValueError) as exc:
+        raise TypeError("mat must contain real numeric values") from exc
+
+
+def _require_finite_blocks(work: np.ndarray) -> None:
+    """Reject non-finite matrix values using bounded temporary blocks."""
+    n = work.shape[0]
+    block_size = _VALIDATION_BLOCK_SIZE
+    for row_start in range(0, n, block_size):
+        row_stop = min(row_start + block_size, n)
+        for col_start in range(0, n, block_size):
+            col_stop = min(col_start + block_size, n)
+            block = work[row_start:row_stop, col_start:col_stop]
+            if not np.all(np.isfinite(block)):
+                raise ValueError("mat must contain only finite values")
+
+
+def _require_symmetric_blocks(work: np.ndarray, tolerance: float) -> None:
+    """Reject asymmetry above tolerance using one triangular block set."""
+    n = work.shape[0]
+    block_size = _VALIDATION_BLOCK_SIZE
+    # Scan only one triangular set of blocks.  allclose and the failure-only
+    # difference allocation are therefore bounded by block_size squared.
+    for row_start in range(0, n, block_size):
+        row_stop = min(row_start + block_size, n)
+        for col_start in range(row_start, n, block_size):
+            col_stop = min(col_start + block_size, n)
+            upper = work[row_start:row_stop, col_start:col_stop]
+            lower_t = work[col_start:col_stop, row_start:row_stop].T
+            if not np.allclose(upper, lower_t, rtol=0.0, atol=tolerance):
+                max_asymmetry = float(np.max(np.abs(upper - lower_t)))
+                raise ValueError(
+                    "mat must be symmetric within symmetry_tol; "
+                    f"maximum asymmetry is {max_asymmetry:.3e}"
+                )
+
+
+def _symmetrize_blocks_in_place(work: np.ndarray) -> None:
+    """Average accepted asymmetry in place using bounded temporary blocks."""
+    n = work.shape[0]
+    block_size = _VALIDATION_BLOCK_SIZE
+    # Cholesky consumes only one triangle.  Average accepted asymmetry in
+    # bounded blocks so diagnostics refer to the matrix actually solved.
+    for row_start in range(0, n, block_size):
+        row_stop = min(row_start + block_size, n)
+        for col_start in range(row_start, n, block_size):
+            col_stop = min(col_start + block_size, n)
+            upper = work[row_start:row_stop, col_start:col_stop]
+            lower_t = work[col_start:col_stop, row_start:row_stop].T
+            average = upper * 0.5 + lower_t * 0.5
+            upper[...] = average
+            if row_start != col_start:
+                lower_t[...] = average
+
+
+def _apply_diagonal_regularization(work: np.ndarray, regularization: float) -> None:
+    """Add a validated ridge in place, rejecting dtype overflow."""
+    if regularization > 0:
+        try:
+            with np.errstate(over="raise", invalid="raise"):
+                work.flat[:: work.shape[0] + 1] += regularization
+        except FloatingPointError as exc:
+            raise ValueError(
+                "lambda_reg is too large for the matrix floating-point dtype"
+            ) from exc
+        if not np.all(np.isfinite(np.diag(work))):
+            raise ValueError(
+                "lambda_reg is too large for the matrix floating-point dtype"
+            )
+
+
+def _validated_symmetric_matrix(
+    mat: np.ndarray,
+    lambda_reg: float,
+    symmetry_tol: float,
+) -> tuple[np.ndarray, float]:
+    """Validate the real relationship-matrix contract and return a work copy."""
+    array = _validated_matrix_array(mat)
+    regularization = _validated_regularization(lambda_reg)
+    tolerance = _validated_symmetry_tolerance(symmetry_tol)
+    work = _matrix_work_copy(array)
+    _require_finite_blocks(work)
+    _require_symmetric_blocks(work, tolerance)
+    _symmetrize_blocks_in_place(work)
+    _apply_diagonal_regularization(work, regularization)
+    return work, regularization
+
+
+def _factor_or_pinv(
+    target: np.ndarray,
+    fallback: FallbackStrategy,
+    *,
+    report_rank: bool = False,
+) -> tuple[np.ndarray, Literal["cholesky", "pinv"], int | None]:
+    """Compute an inverse, optionally retaining rank from the same factorization."""
+    rank: int | None = target.shape[0] if report_rank else None
+    try:
+        factor, lower = scipy.linalg.cho_factor(
+            target,
+            lower=True,
+            check_finite=False,
+        )
+        inverse = scipy.linalg.cho_solve(
+            (factor, lower),
+            np.eye(target.shape[0], dtype=np.float64),
+            check_finite=False,
+        )
+        method: Literal["cholesky", "pinv"] = "cholesky"
+    except np.linalg.LinAlgError as exc:
+        if fallback == "raise":
+            raise np.linalg.LinAlgError(
+                "Cholesky factorization failed; the regularized matrix is not SPD. "
+                "Use fallback='pinv' only when a pseudo-inverse is intended."
+            ) from exc
+        if report_rank:
+            # SciPy exposes the numerical rank from the same decomposition
+            # used for pinv, avoiding a second O(n^3) matrix_rank SVD.
+            inverse, rank = scipy.linalg.pinv(
+                target.astype(np.float64, copy=False),
+                return_rank=True,
+                check_finite=False,
+            )
+        else:
+            inverse = np.linalg.pinv(target.astype(np.float64, copy=False))
+        method = "pinv"
+    return inverse, method, rank
+
+
+def _matrix_is_finite_blockwise(matrix: np.ndarray) -> bool:
+    """Check a dense result with bounded temporary boolean blocks."""
+
+    block_size = _VALIDATION_BLOCK_SIZE
+    for row_start in range(0, matrix.shape[0], block_size):
+        row_stop = min(row_start + block_size, matrix.shape[0])
+        for col_start in range(0, matrix.shape[1], block_size):
+            col_stop = min(col_start + block_size, matrix.shape[1])
+            if not np.all(np.isfinite(matrix[row_start:row_stop, col_start:col_stop])):
+                return False
+    return True
+
+
+def _inverse_residuals(
+    target: np.ndarray,
+    inverse: np.ndarray,
+) -> tuple[float, float]:
+    """Return identity residual diagnostics without a full residual matrix."""
+    if not _matrix_is_finite_blockwise(inverse):
+        raise FloatingPointError("inverse contains non-finite values")
+
+    size = target.shape[0]
+    block_size = _VALIDATION_BLOCK_SIZE
+    squared_frobenius = 0.0
+    residual_max = 0.0
+    for row_start in range(0, size, block_size):
+        row_stop = min(row_start + block_size, size)
+        for col_start in range(0, size, block_size):
+            col_stop = min(col_start + block_size, size)
+            with np.errstate(over="ignore", invalid="ignore"):
+                residual_block = (
+                    target[row_start:row_stop, :] @ inverse[:, col_start:col_stop]
+                )
+            diagonal_start = max(row_start, col_start)
+            diagonal_stop = min(row_stop, col_stop)
+            if diagonal_start < diagonal_stop:
+                diagonal = np.arange(diagonal_start, diagonal_stop)
+                residual_block[
+                    diagonal - row_start,
+                    diagonal - col_start,
+                ] -= 1.0
+            if not np.all(np.isfinite(residual_block)):
+                raise FloatingPointError(
+                    "inverse residual computation produced non-finite values"
+                )
+            squared_frobenius += float(
+                np.sum(residual_block * residual_block, dtype=np.float64)
+            )
+            residual_max = max(
+                residual_max,
+                float(np.max(np.abs(residual_block), initial=0.0)),
+            )
+    if not np.isfinite(squared_frobenius):
+        raise FloatingPointError(
+            "inverse residual computation produced non-finite values"
+        )
+    return float(np.sqrt(squared_frobenius)), residual_max
+
+
+def invert_spd(
+    mat: np.ndarray,
+    lambda_reg: float = 0.0,
+    *,
+    fallback: FallbackStrategy = "raise",
+    symmetry_tol: float = 1e-10,
+) -> InverseResult:
+    """Invert a real symmetric positive-definite matrix with explicit policy.
+
+    The default contract is strict: Cholesky failure raises
+    :class:`numpy.linalg.LinAlgError`.  Set ``fallback="pinv"`` explicitly when
+    a Moore-Penrose pseudo-inverse is an acceptable result.  Diagnostics always
+    refer to the regularized matrix actually inverted.
+
+    Parameters
+    ----------
+    mat : (n, n) array-like
+        Real, finite, symmetric matrix.
+    lambda_reg : float, default 0
+        Non-negative diagonal regularization applied before factorization.
+    fallback : {"raise", "pinv"}, default "raise"
+        Action when Cholesky factorization fails.
+    symmetry_tol : float, default 1e-10
+        Maximum absolute asymmetry accepted before the input is rejected.
+    """
+    if fallback not in ("raise", "pinv"):
+        raise ValueError("fallback must be either 'raise' or 'pinv'")
+
+    target, regularization = _validated_symmetric_matrix(
+        mat,
+        lambda_reg=lambda_reg,
+        symmetry_tol=symmetry_tol,
+    )
+    inverse, method, rank = _factor_or_pinv(target, fallback, report_rank=True)
+    assert rank is not None
+    residual_frobenius, residual_max = _inverse_residuals(target, inverse)
+    return InverseResult(
+        inverse=inverse,
+        method=method,
+        lambda_reg=regularization,
+        fallback=fallback,
+        fallback_used=method == "pinv",
+        rank=rank,
+        residual_frobenius=residual_frobenius,
+        residual_max=residual_max,
+    )
+
+
+def safe_inv_spd(mat: np.ndarray, lambda_reg: float = 1e-4) -> np.ndarray:
+    """
+    SPD 矩阵 Cholesky 求逆（带可选正则化）。
+
+    Parameters
+    ----------
+    mat : (n, n) float64
+        SPD 矩阵
+    lambda_reg : float
+        正则化强度。mat + lambda_reg * I 后再求逆。
+        默认 1e-4（经验最优，将 G 条件数从 6.3e15 降至 1e3）
+
+    Returns
+    -------
+    inv_mat : (n, n) float64
+        (mat + λI)⁻¹
+
+    Notes
+    -----
+    This compatibility wrapper retains the historical ``ndarray`` return,
+    ``lambda_reg=1e-4`` default, and pseudo-inverse fallback.  New code should
+    call :func:`invert_spd` so the chosen method and diagnostics are visible.
+    Invalid, non-finite, or non-symmetric inputs are rejected before solving.
+    """
+    target, _ = _validated_symmetric_matrix(
+        mat,
+        lambda_reg=lambda_reg,
+        symmetry_tol=1e-10,
+    )
+    inverse, _, _ = _factor_or_pinv(target, fallback="pinv")
+    if not _matrix_is_finite_blockwise(inverse):
+        raise FloatingPointError("inverse contains non-finite values")
+    return inverse
+
+
+# ============================================================
+# 共轭梯度法（无预条件）
+# 来源: d_inverse_large.py → _cg_solve
+# 验证: stage3_hp_self_validation.py Step 4
+# ============================================================
+
+
+def cg_solve(matvec, b, tol=1e-7, max_iter=1000):
+    """
+    CG 迭代求解 K·x = b（无预条件）。
+
+    Parameters
+    ----------
+    matvec : callable
+        矩阵-向量乘法 K @ v，签名为 matvec(v) -> ndarray
+    b : (n,) ndarray
+        右端项
+    tol : float
+        相对残差收敛阈值 ||r||/||b||
+    max_iter : int
+        最大迭代次数
+
+    Returns
+    -------
+    x : (n,) ndarray  近似解
+    it_used : int      实际迭代次数
+    final_relres : float  最终相对残差
+    """
+    b_array = np.asarray(b, dtype=np.float64)
+    x = np.zeros_like(b_array)
+    r = b_array - np.asarray(matvec(x), dtype=np.float64)
+    p = r.copy()
+    rs_old = float(np.dot(r, r))
+    b_norm = max(float(np.linalg.norm(b_array)), 1e-15)
+    it_used = 0
+    initial_relres = float(np.linalg.norm(r)) / b_norm
+    if initial_relres <= float(tol):
+        return x, it_used, initial_relres
+
+    for i in range(int(max_iter)):
+        Ap = np.asarray(matvec(p), dtype=np.float64)
+        denom = float(np.dot(p, Ap))
+        if abs(denom) < 1e-30:
+            break
+        alpha = rs_old / denom
+        x = x + alpha * p
+        r = r - alpha * Ap
+        rs_new = float(np.dot(r, r))
+        rel_res = float(np.sqrt(rs_new)) / b_norm
+        it_used = i + 1
+        if rel_res <= float(tol):
+            break
+        beta = rs_new / max(rs_old, 1e-30)
+        p = r + beta * p
+        rs_old = rs_new
+    true_residual = b_array - np.asarray(matvec(x), dtype=np.float64)
+    final_relres = float(np.linalg.norm(true_residual)) / b_norm
+    return x, it_used, final_relres
+
+
+# ============================================================
+# 预条件共轭梯度法
+# 来源: d_inverse_large.py → _pcg_solve
+# 验证: stage3_hp_self_validation.py Step 4
+# 结果: vs Cholesky 参考解，G/D/E/D_A 的 FroDiff ≈ 1e-8
+# ============================================================
+
+
+def pcg_solve(matvec, b, precond, tol=1e-7, max_iter=1000):
+    """
+    PCG 迭代求解 K·x = b（带预条件）。
+
+    Parameters
+    ----------
+    matvec : callable
+        矩阵-向量乘法 K @ v，签名为 matvec(v) -> ndarray
+    b : (n,) ndarray
+        右端项
+    precond : callable
+        预条件子 M⁻¹(r)，签名为 precond(r) -> ndarray
+        常用: Jacobi 预条件 → jacobi_precond(diag)
+    tol : float
+        相对残差收敛阈值
+    max_iter : int
+        最大迭代次数
+
+    Returns
+    -------
+    x : (n,) ndarray  近似解
+    it_used : int      实际迭代次数
+    final_relres : float  最终相对残差
+    """
+    b_array = np.asarray(b, dtype=np.float64)
+    x = np.zeros_like(b_array)
+    r = b_array - np.asarray(matvec(x), dtype=np.float64)
+    b_norm = max(float(np.linalg.norm(b_array)), 1e-15)
+    it_used = 0
+    initial_relres = float(np.linalg.norm(r)) / b_norm
+    if initial_relres <= float(tol):
+        return x, it_used, initial_relres
+
+    z = np.asarray(precond(r), dtype=np.float64)
+    p = z.copy()
+    rz_old = float(np.dot(r, z))
+
+    for i in range(int(max_iter)):
+        Ap = np.asarray(matvec(p), dtype=np.float64)
+        denom = float(np.dot(p, Ap))
+        if abs(denom) < 1e-30:
+            break
+        alpha = rz_old / denom
+        x = x + alpha * p
+        r = r - alpha * Ap
+        rel_res = float(np.sqrt(np.dot(r, r))) / b_norm
+        it_used = i + 1
+        if rel_res <= float(tol):
+            break
+        z = np.asarray(precond(r), dtype=np.float64)
+        rz_new = float(np.dot(r, z))
+        beta = rz_new / max(rz_old, 1e-30)
+        p = z + beta * p
+        rz_old = rz_new
+    true_residual = b_array - np.asarray(matvec(x), dtype=np.float64)
+    final_relres = float(np.linalg.norm(true_residual)) / b_norm
+    return x, it_used, final_relres
+
+
+# ============================================================
+# 预条件子工厂
+# ============================================================
+
+
+def jacobi_precond_from_diag(diag: np.ndarray):
+    """
+    从对角元构建 Jacobi（对角）预条件子。
+
+    Parameters
+    ----------
+    diag : (n,) ndarray
+        矩阵对角线元素
+
+    Returns
+    -------
+    precond : callable
+        签名为 precond(r) -> ndarray，返回 1/diag * r
+    """
+    inv_diag = 1.0 / np.maximum(np.abs(np.asarray(diag, dtype=np.float64)), 1e-15)
+    return lambda r: inv_diag * np.asarray(r, dtype=np.float64)
+
+
+# ============================================================
+# 统一指标
+# ============================================================
+
+
+def residual_metrics(K: np.ndarray, K_inv: np.ndarray) -> dict:
+    """
+    计算 K×K⁻¹≈I 的统一指标。
+
+    Returns
+    -------
+    dict 包含: n, frobenius, max_error, mean_error
+    """
+    n = K.shape[0]
+    R = K @ K_inv - np.eye(n, dtype=np.float64)
+    return {
+        "n": n,
+        "frobenius": float(np.linalg.norm(R, "fro")),
+        "max_error": float(np.abs(R).max()),
+        "mean_error": float(np.abs(R).mean()),
+    }
+
+
+def relative_residual(K: np.ndarray, x: np.ndarray, b: np.ndarray) -> float:
+    """计算 ||Kx - b|| / ||b||"""
+    numer = np.linalg.norm(K @ x - b)
+    denom = np.linalg.norm(b)
+    return float(numer / denom) if denom > 0 else float(numer)
+
+
+def solution_error(x_hat: np.ndarray, x_ref: np.ndarray) -> float:
+    """计算 ||x_hat - x_ref|| / ||x_ref||"""
+    return float(np.linalg.norm(x_hat - x_ref) / max(np.linalg.norm(x_ref), 1e-15))
+
+
+# ============================================================
+# 快速自检
+# ============================================================
+
+
+def run_self_check():
+    """用小矩阵快速验证三个求逆方法的基本正确性。"""
+    print("HPmatrix_verified 自检...")
+    np.random.seed(42)
+    n = 100
+
+    # 构造一个正定矩阵
+    A = np.random.randn(n, n).astype(np.float64)
+    K = A.T @ A + np.eye(n) * 1e-3
+
+    # 1. Cholesky
+    K_inv = safe_inv_spd(K, lambda_reg=0.0)
+    rm = residual_metrics(K, K_inv)
+    print(f"  Cholesky:        Fro={rm['frobenius']:.2e}, max={rm['max_error']:.2e}")
+    assert rm["frobenius"] < 1e-8, "Cholesky 自检失败"
+
+    # 2. PCG
+    b = np.random.randn(n).astype(np.float64)
+    diag = np.diag(K)
+    precond = jacobi_precond_from_diag(diag)
+
+    x_pcg, iters, relres = pcg_solve(
+        lambda v: K @ v, b, precond, tol=1e-10, max_iter=500
+    )
+    x_ref = np.linalg.solve(K, b)
+    err = solution_error(x_pcg, x_ref)
+    print(f"  PCG:   iters={iters}, relres={relres:.2e}, vs_ref={err:.2e}")
+    assert err < 1e-6, "PCG 自检失败"
+
+    # 3. CG (无预条件)
+    x_cg, iters, relres = cg_solve(lambda v: K @ v, b, tol=1e-10, max_iter=500)
+    err = solution_error(x_cg, x_ref)
+    print(f"  CG:    iters={iters}, relres={relres:.2e}, vs_ref={err:.2e}")
+    assert err < 1e-6, "CG 自检失败"
+
+    print("  [OK] 全部通过")

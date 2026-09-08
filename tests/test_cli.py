@@ -7,11 +7,21 @@ import numpy as np
 import pytest
 
 import hpmatrix.cli as cli
+from hpmatrix.io import load_matrix_metadata, load_matrix_with_ids
 
 _PARSER_CASES = (
     (
         ["build_A", "--pedigree", "ped.txt", "--out", "A.npy"],
         {"command": "build_A", "pedigree": "ped.txt", "out": "A.npy"},
+    ),
+    (
+        ["build_A_inverse", "--pedigree", "ped.txt", "--out", "A_inv.npz"],
+        {
+            "command": "build_A_inverse",
+            "pedigree": "ped.txt",
+            "out": "A_inv.npz",
+            "max_residual": 1e-8,
+        },
     ),
     (
         ["build_G", "--bfile", "geno", "--out", "G.npy"],
@@ -27,11 +37,37 @@ _PARSER_CASES = (
             "lambda_reg": 0.0,
             "method": "auto",
             "block_size": 2048,
+            "max_residual": 1e-8,
+        },
+    ),
+    (
+        ["build_DG_inverse", "--genotype", "geno.csv", "--out", "DG_inv.npz"],
+        {
+            "command": "build_DG_inverse",
+            "genotype_source": "geno.csv",
+            "out": "DG_inv.npz",
+            "bending": 0.0,
+            "lambda_reg": 0.0,
+            "method": "auto",
+            "block_size": 2048,
+            "max_residual": 1e-8,
         },
     ),
     (
         ["build_DA", "--pedigree", "ped.txt", "--out", "DA.npy"],
         {"command": "build_DA", "pedigree": "ped.txt", "out": "DA.npy"},
+    ),
+    (
+        ["build_DA_inverse", "--pedigree", "ped.txt", "--out", "DA_inv.npz"],
+        {
+            "command": "build_DA_inverse",
+            "pedigree": "ped.txt",
+            "out": "DA_inv.npz",
+            "method": "auto",
+            "lambda_reg": 0.0,
+            "fallback": "raise",
+            "max_residual": 1e-8,
+        },
     ),
     (
         [
@@ -52,6 +88,30 @@ _PARSER_CASES = (
             "omega": 1.0,
             "use_float32": False,
             "lambda_reg": 0.0,
+        },
+    ),
+    (
+        [
+            "build_H_inverse",
+            "--amatrix",
+            "A.npy",
+            "--gmatrix",
+            "G.npy",
+            "--out",
+            "H_inv.npz",
+        ],
+        {
+            "command": "build_H_inverse",
+            "amatrix": "A.npy",
+            "gmatrix": "G.npy",
+            "out": "H_inv.npz",
+            "tau": 1.0,
+            "omega": 1.0,
+            "ainverse": None,
+            "ginverse": None,
+            "a22inverse": None,
+            "trust_provided_inverses": False,
+            "max_residual": 1e-8,
         },
     ),
     (
@@ -94,6 +154,30 @@ _PARSER_CASES = (
         },
     ),
     (
+        [
+            "build_HD_inverse",
+            "--damatrix",
+            "DA.npy",
+            "--dgmatrix",
+            "DG.npy",
+            "--out",
+            "HD_inv.npz",
+        ],
+        {
+            "command": "build_HD_inverse",
+            "damatrix": "DA.npy",
+            "dgmatrix": "DG.npy",
+            "out": "HD_inv.npz",
+            "tau": 1.0,
+            "omega": 1.0,
+            "dainverse": None,
+            "dginverse": None,
+            "da22inverse": None,
+            "trust_provided_inverses": False,
+            "max_residual": 1e-8,
+        },
+    ),
+    (
         ["build_E", "--gmatrix", "G.npy", "--out", "E.npy"],
         {"command": "build_E", "gmatrix": "G.npy", "out": "E.npy"},
     ),
@@ -106,6 +190,7 @@ _PARSER_CASES = (
             "matrix_name": None,
             "lambda_reg": 0.0,
             "fallback": "raise",
+            "max_residual": 1e-8,
         },
     ),
     (
@@ -167,16 +252,36 @@ def test_build_parser_preserves_custom_help_text():
     assert subcommands.help == "Available commands"
     assert [(action.dest, action.help) for action in subcommands._choices_actions] == [
         ("build_A", "Construct Pedigree (A) Matrix"),
+        (
+            "build_A_inverse",
+            "Construct an exact pedigree A inverse directly with Henderson's rule",
+        ),
         ("build_G", "Construct Genomic (G) Matrix"),
         (
             "build_G_inverse",
             "Construct an exact Genomic (G) inverse from PLINK genotypes",
         ),
+        (
+            "build_DG_inverse",
+            "Construct an exact genomic dominance (D_G) inverse from genotypes",
+        ),
         ("build_DA", "Construct Pedigree Dominance Matrix (D_A)"),
+        (
+            "build_DA_inverse",
+            "Construct an exact pedigree D_A inverse with adaptive compression",
+        ),
         ("build_H", "Construct Single-Step (H) Matrix"),
+        (
+            "build_H_inverse",
+            "Construct canonical H inverse directly from A and G components",
+        ),
         ("build_DG", "Construct Genomic Dominance (D_G) Matrix"),
         ("build_D", "Construct Dominance (D) Matrix"),
         ("build_HD", "Construct Single-Step Dominance Matrix (H_D)"),
+        (
+            "build_HD_inverse",
+            "Construct canonical H_D inverse directly from D_A and D_G components",
+        ),
         ("build_E", "Construct Epistasis (E) Matrix"),
         ("invert", "Invert a relationship matrix"),
         (
@@ -190,6 +295,13 @@ def test_build_parser_preserves_custom_help_text():
         "build_A": {
             "pedigree": "Path to pedigree file (ID Sire Dam)",
             "out": "Output matrix path (.csv/.npy/.npz)",
+        },
+        "build_A_inverse": {
+            "pedigree": "Path to pedigree file (ID Sire Dam)",
+            "out": "Output matrix path (.csv/.npy/.npz)",
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
         },
         "build_G": {
             "bfile": "PLINK binary prefix (without extension)",
@@ -208,10 +320,42 @@ def test_build_parser_preserves_custom_help_text():
                 "and 2*effective_markers < individuals (default auto)"
             ),
             "block_size": "PLINK marker block size (default 2048)",
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
+        },
+        "build_DG_inverse": {
+            "genotype_source": "PLINK binary prefix or genotype CSV",
+            "out": "Output matrix path (.csv/.npy/.npz)",
+            "bending": "Bending/ridge included in D_G (default 0)",
+            "lambda_reg": (
+                "Additional diagonal regularization applied for inversion (default 0)"
+            ),
+            "method": (
+                "Inverse backend; auto uses Woodbury only when total ridge is positive "
+                "and 2*effective_markers < individuals (default auto)"
+            ),
+            "block_size": "Marker block size for PLINK or CSV input (default 2048)",
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
         },
         "build_DA": {
             "pedigree": "Path to pedigree file (ID Sire Dam)",
             "out": "Output matrix path (.csv/.npy/.npz)",
+        },
+        "build_DA_inverse": {
+            "pedigree": "Path to pedigree file (ID Sire Dam)",
+            "out": "Output matrix path (.csv/.npy/.npz)",
+            "method": (
+                "Inverse backend; auto uses full-sib compression when "
+                "2*classes < individuals (default auto)"
+            ),
+            "lambda_reg": "Non-negative diagonal regularization (default 0)",
+            "fallback": "Cholesky failure policy (default raise)",
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
         },
         "build_H": {
             "amatrix": "Path to A matrix (.csv/.npy/.npz)",
@@ -225,13 +369,32 @@ def test_build_parser_preserves_custom_help_text():
                 "target blocks; 0 uses the canonical formula (default 0)"
             ),
         },
+        "build_H_inverse": {
+            "amatrix": "Path to A matrix (.csv/.npy/.npz)",
+            "gmatrix": "Path to G matrix (.csv/.npy/.npz)",
+            "out": "Output matrix path (.csv/.npy/.npz)",
+            "tau": "Tau scaling factor (default 1.0)",
+            "omega": "Omega weight (default 1.0)",
+            "ainverse": "Optional precomputed full pedigree-component inverse",
+            "ginverse": "Optional precomputed genomic-component inverse",
+            "a22inverse": (
+                "Optional inverse of the genotyped pedigree principal block"
+            ),
+            "trust_provided_inverses": (
+                "Allow legacy/raw precomputed inverse inputs without verifiable "
+                "source fingerprints"
+            ),
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
+        },
         "build_DG": {
-            "bfile": "PLINK binary prefix (without extension)",
+            "bfile": "PLINK binary prefix or genotype CSV",
             "out": "Output matrix path (.csv/.npy/.npz)",
             "bending": "Diagonal bending value (default 0)",
         },
         "build_D": {
-            "bfile": "PLINK binary prefix (without extension)",
+            "bfile": "PLINK binary prefix or genotype CSV",
             "out": "Output matrix path (.csv/.npy/.npz)",
             "bending": "Diagonal bending value (default 0)",
         },
@@ -247,6 +410,25 @@ def test_build_parser_preserves_custom_help_text():
                 "target blocks; 0 uses the canonical formula (default 0)"
             ),
         },
+        "build_HD_inverse": {
+            "damatrix": "Path to D_A matrix (.csv/.npy/.npz)",
+            "dgmatrix": "Path to D_G matrix (.csv/.npy/.npz)",
+            "out": "Output matrix path (.csv/.npy/.npz)",
+            "tau": "Tau scaling factor (default 1.0)",
+            "omega": "Omega weight (default 1.0)",
+            "dainverse": "Optional precomputed full pedigree-component inverse",
+            "dginverse": "Optional precomputed genomic-component inverse",
+            "da22inverse": (
+                "Optional inverse of the genotyped pedigree principal block"
+            ),
+            "trust_provided_inverses": (
+                "Allow legacy/raw precomputed inverse inputs without verifiable "
+                "source fingerprints"
+            ),
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
+        },
         "build_E": {
             "gmatrix": "Path to G matrix (.csv/.npy/.npz)",
             "out": "Output matrix path (.csv/.npy/.npz)",
@@ -259,6 +441,9 @@ def test_build_parser_preserves_custom_help_text():
             ),
             "lambda_reg": "Non-negative diagonal regularization (default 0)",
             "fallback": "Cholesky failure policy (default raise)",
+            "max_residual": (
+                "Maximum accepted inverse identity residual (default 1e-8)"
+            ),
         },
         "run_smart": {
             "input": "List of input files (pedigree.txt, plink_prefix, etc.)",
@@ -301,12 +486,17 @@ def test_build_parser_preserves_custom_help_text():
 
 _HANDLER_NAMES = (
     "_handle_build_a",
+    "_handle_build_a_inverse",
     "_handle_build_g",
     "_handle_build_g_inverse",
+    "_handle_build_dg_inverse",
     "_handle_build_da",
+    "_handle_build_da_inverse",
     "_handle_build_h",
+    "_handle_build_h_inverse",
     "_handle_build_d",
     "_handle_build_hd",
+    "_handle_build_hd_inverse",
     "_handle_build_e",
     "_handle_invert",
     "_run_smart",
@@ -315,13 +505,18 @@ _HANDLER_NAMES = (
 
 _EXPECTED_HANDLERS = (
     "_handle_build_a",
+    "_handle_build_a_inverse",
     "_handle_build_g",
     "_handle_build_g_inverse",
+    "_handle_build_dg_inverse",
     "_handle_build_da",
+    "_handle_build_da_inverse",
     "_handle_build_h",
+    "_handle_build_h_inverse",
     "_handle_build_d",
     "_handle_build_d",
     "_handle_build_hd",
+    "_handle_build_hd_inverse",
     "_handle_build_e",
     "_handle_invert",
     "_run_smart",
@@ -475,6 +670,7 @@ def test_build_g_inverse_cli_forwards_backend_and_regularization(monkeypatch):
             "block_size": 17,
             "inverse_method": "woodbury",
             "lambda_reg": 0.003,
+            "max_residual": 1e-8,
             "output_path": "G_inverse.npz",
         },
     }
@@ -486,6 +682,7 @@ def test_genomic_dominance_commands_forward_bending(monkeypatch, command):
     events = []
 
     def build_d(bfile, **kwargs):
+        assert kwargs.pop("_source_provenance") == {}
         events.append(("build", bfile, kwargs))
         return matrix, ["1", "2"]
 
@@ -520,8 +717,14 @@ def test_genomic_dominance_commands_forward_bending(monkeypatch, command):
             "matrix_name": "D_G",
             "metadata": {
                 "method": "Vitezica",
+                "definition_policy": cli.matrix_definition_policy("D_G"),
                 "bending_val": 0.025,
                 "block_size": 2048,
+                "provenance_status": cli.VERIFIED_PROVENANCE_STATUS,
+                "matrix_fingerprint": cli.matrix_fingerprint(
+                    matrix,
+                    ["1", "2"],
+                ),
             },
         },
     )
@@ -607,7 +810,7 @@ def test_composed_cli_npz_preserves_source_provenance(tmp_path):
         argparse.Namespace(gmatrix=str(genomic_path), out=str(epistatic_path))
     )
 
-    metadata = cli.load_matrix_metadata(str(epistatic_path))
+    metadata = load_matrix_metadata(str(epistatic_path))
     assert metadata["matrix_kind"] == "E"
     assert metadata["method"] == "Hadamard"
     assert metadata["sources"]["G"]["metadata"]["bending_val"] == 0.03
@@ -617,11 +820,52 @@ def test_composed_cli_rejects_npz_with_wrong_matrix_kind(tmp_path):
     additive_path = tmp_path / "A.npz"
     cli.save_matrix(np.eye(1), ["a"], str(additive_path), matrix_name="A")
 
-    with pytest.raises(ValueError, match="类型应为 'G'"):
+    with pytest.raises(ValueError, match="不一致"):
         cli._handle_build_e(
             argparse.Namespace(
                 gmatrix=str(additive_path),
                 out=str(tmp_path / "E.npz"),
+            )
+        )
+
+
+def test_cli_rejects_npz_whose_matrix_no_longer_matches_its_fingerprint(tmp_path):
+    input_path = tmp_path / "G.npz"
+    cli._save_built_matrix(
+        np.array([[1.2, 0.1], [0.1, 1.1]]),
+        ["a", "b"],
+        input_path,
+        "G",
+        {"method": "VanRaden1"},
+    )
+    with np.load(input_path, allow_pickle=False) as archive:
+        matrix = archive["matrix"].copy()
+        ids = archive["ids"].copy()
+        metadata = archive["metadata"].copy()
+    matrix[0, 0] += 0.1
+    with input_path.open("wb") as archive_file:
+        np.savez(
+            archive_file,
+            matrix=matrix,
+            ids=ids,
+            metadata=metadata,
+        )
+
+    with pytest.raises(ValueError, match="matrix_fingerprint.*不一致"):
+        cli._handle_build_e(
+            argparse.Namespace(
+                gmatrix=str(input_path),
+                out=str(tmp_path / "E.npz"),
+            )
+        )
+    with pytest.raises(ValueError, match="matrix_fingerprint.*不一致"):
+        cli._handle_invert(
+            argparse.Namespace(
+                matrix=str(input_path),
+                out=str(tmp_path / "G_inverse.npz"),
+                matrix_name=None,
+                lambda_reg=0.0,
+                fallback="raise",
             )
         )
 
@@ -644,7 +888,7 @@ def test_invert_handler_keeps_legacy_output_formats_writable(tmp_path, suffix):
         )
     )
 
-    inverse, output_ids = cli.load_matrix_with_ids(
+    inverse, output_ids = load_matrix_with_ids(
         str(output_path),
         matrix_name="G inverse",
     )
@@ -728,11 +972,11 @@ def test_build_h_handler_forwards_explicit_lambda(monkeypatch):
     genomic = np.eye(1)
     events = []
 
-    def load_matrix(path, matrix_name):
-        events.append(("load", path, matrix_name))
+    def load_matrix(path, matrix_kind):
+        events.append(("load", path, matrix_kind))
         if path == "A.npy":
-            return additive, ["1", "2"]
-        return genomic, ["2"]
+            return additive, ["1", "2"], {"matrix_kind": matrix_kind}
+        return genomic, ["2"], {"matrix_kind": matrix_kind}
 
     class FakeBuilder:
         def __init__(self, matrix_a, ids_a, matrix_g, ids_g):
@@ -745,7 +989,7 @@ def test_build_h_handler_forwards_explicit_lambda(monkeypatch):
             events.append(("compute", kwargs))
             return additive, ["1", "2"]
 
-    monkeypatch.setattr(cli, "load_matrix_with_ids", load_matrix)
+    monkeypatch.setattr(cli, "_load_expected_matrix", load_matrix)
     monkeypatch.setattr(cli, "HMatrixBuilder", FakeBuilder)
     monkeypatch.setattr(
         cli,
@@ -778,9 +1022,14 @@ def test_build_h_handler_forwards_explicit_lambda(monkeypatch):
 def test_build_hd_handler_forwards_explicit_lambda(monkeypatch):
     matrix = np.eye(2)
     captured = {}
-    load_results = iter(((matrix, ["1", "2"]), (matrix, ["1", "2"])))
+    load_results = iter(
+        (
+            (matrix, ["1", "2"], {"matrix_kind": "D_A"}),
+            (matrix, ["1", "2"], {"matrix_kind": "D_G"}),
+        )
+    )
     monkeypatch.setattr(
-        cli, "load_matrix_with_ids", lambda *_args, **_kwargs: next(load_results)
+        cli, "_load_expected_matrix", lambda *_args, **_kwargs: next(load_results)
     )
 
     def fake_build_hd(*args, **kwargs):

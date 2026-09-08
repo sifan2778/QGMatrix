@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import hpmatrix.pipeline as pipeline
@@ -15,6 +16,45 @@ def test_pipeline_without_inputs_raises_before_filesystem_access(
 
     with pytest.raises(ValueError, match="必须至少指定"):
         pipeline.run_matrix_pipeline()
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "exception"),
+    [
+        ("tau", True, TypeError),
+        ("tau", 1.0 + 2.0j, TypeError),
+        ("tau", np.inf, ValueError),
+        ("omega", np.nan, ValueError),
+        ("bending", -0.01, ValueError),
+        ("bending", "0.01", TypeError),
+        ("dg_bending", -0.01, ValueError),
+        ("dg_bending", np.inf, ValueError),
+        ("lambda_reg", -0.01, ValueError),
+        ("lambda_reg", False, TypeError),
+        ("use_float32", 1, TypeError),
+        ("build_de", "yes", TypeError),
+    ],
+)
+def test_pipeline_validates_options_before_any_filesystem_or_output_access(
+    monkeypatch,
+    option,
+    value,
+    exception,
+):
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("invalid options must fail before filesystem access")
+
+    monkeypatch.setattr(pipeline.os.path, "exists", unexpected)
+    monkeypatch.setattr(pipeline.os, "makedirs", unexpected)
+    monkeypatch.setattr(pipeline, "save_matrix", unexpected)
+    monkeypatch.setattr(pipeline, "load_pedigree", unexpected)
+
+    with pytest.raises(exception, match=option):
+        pipeline.run_matrix_pipeline(
+            pedigree_file="pedigree.txt",
+            out_prefix="new-directory/result",
+            **{option: value},
+        )
 
 
 def test_pipeline_with_missing_inputs_raises_before_producing_matrices(monkeypatch):
@@ -188,14 +228,37 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
 
     def build_pedigree_dominance(pedigree):
         assert pedigree is values.pedigree_ordered
+        assert pipeline_state.additive is None
+        assert pipeline_state.genomic is None
         events.append(("build_da",))
         return values.pedigree_dominance, additive_ids
 
-    def build_genomic(prefix, bending_val):
+    def build_genomic(prefix, bending_val, **kwargs):
+        provenance = kwargs.pop("_source_provenance")
+        provenance.update(
+            {
+                "source_data_fingerprint": "sha256:genotype",
+                "source_factor_fingerprint": "sha256:" + "a" * 64,
+            }
+        )
+        assert kwargs == {
+            "_source_capture": ("sha256:genotype", None),
+        }
+        assert pipeline_state.pedigree_dominance is None
         events.append(("build_g", prefix, bending_val))
         return values.genomic, genomic_ids
 
     def build_genomic_dominance(prefix, **kwargs):
+        provenance = kwargs.pop("_source_provenance")
+        provenance.update(
+            {
+                "source_data_fingerprint": "sha256:genotype",
+                "source_factor_fingerprint": "sha256:" + "b" * 64,
+            }
+        )
+        assert kwargs.pop("_source_capture") == ("sha256:genotype", None)
+        assert pipeline_state.additive is None
+        assert pipeline_state.genomic is None
         events.append(("build_dg", prefix, kwargs))
         return values.genomic_dominance, genomic_ids
 
@@ -234,6 +297,21 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
         events.append(("save", matrix, ids, filename, kwargs))
 
     monkeypatch.setattr(pipeline.os.path, "exists", path_exists)
+    monkeypatch.setattr(
+        pipeline,
+        "pedigree_fingerprint",
+        lambda _pedigree: "sha256:pedigree",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "capture_genotype_source",
+        lambda _source: ("sha256:genotype", None),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "matrix_fingerprint",
+        lambda _matrix, _ids: "sha256:matrix",
+    )
     monkeypatch.setattr(pipeline, "_PipelineState", lambda: pipeline_state)
     monkeypatch.setattr(
         pipeline,
@@ -283,13 +361,7 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
         "build_a",
         "save",
         "log",
-        "build_da",
-        "save",
-        "log",
         "build_g",
-        "save",
-        "log",
-        "build_dg",
         "save",
         "log",
         "build_e",
@@ -299,37 +371,43 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
         "compute_h",
         "save",
         "log",
+        "build_da",
+        "save",
+        "log",
+        "build_dg",
+        "save",
+        "log",
         "build_hd",
         "save",
     ]
 
     assert [event[1] for event in events if event[0] == "log"] == [
         "=== 开始构建 A 矩阵 ===",
-        "=== 开始构建 D_A 矩阵 (基于系谱的显性矩阵) ===",
         "=== 开始构建 G 矩阵 ===",
-        "=== 开始构建 D_G 矩阵 (基于基因组的显性矩阵) ===",
         "=== 开始构建 E 矩阵 (Epistatic) ===",
         "=== 开始构建 H 矩阵 ===",
+        "=== 开始构建 D_A 矩阵 (基于系谱的显性矩阵) ===",
+        "=== 开始构建 D_G 矩阵 (基于基因组的显性矩阵) ===",
         "=== 开始构建 H_D 矩阵 (单步法显性矩阵) ===",
     ]
 
     saved = [event for event in events if event[0] == "save"]
     assert [(event[1], event[2], event[3]) for event in saved] == [
         (values.additive, additive_ids, "result_A.csv"),
-        (values.pedigree_dominance, additive_ids, "result_DA.csv"),
         (values.genomic, genomic_ids, "result_G.csv"),
-        (values.genomic_dominance, genomic_ids, "result_DG.csv"),
         (values.epistatic, genomic_ids, "result_E.csv"),
         (values.single_step, additive_ids, "result_H.csv"),
+        (values.pedigree_dominance, additive_ids, "result_DA.csv"),
+        (values.genomic_dominance, genomic_ids, "result_DG.csv"),
         (values.single_step_dominance, additive_ids, "result_HD.csv"),
     ]
     assert [event[4]["matrix_name"] for event in saved] == [
         "A",
-        "D_A",
         "G",
-        "D_G",
         "E",
         "H",
+        "D_A",
+        "D_G",
         "H_D",
     ]
     assert next(event[2] for event in events if event[0] == "build_dg") == {
@@ -363,6 +441,16 @@ def test_pipeline_can_write_every_supported_format(
     saved = []
     pedigree = object()
     monkeypatch.setattr(pipeline.os.path, "exists", lambda path: path == "ped.txt")
+    monkeypatch.setattr(
+        pipeline,
+        "pedigree_fingerprint",
+        lambda _pedigree: "sha256:pedigree",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "matrix_fingerprint",
+        lambda _matrix, _ids: "sha256:matrix",
+    )
     monkeypatch.setattr(pipeline, "load_pedigree", lambda _path: pedigree)
     monkeypatch.setattr(pipeline, "renumber_pedigree", lambda value: value)
     monkeypatch.setattr(
@@ -392,8 +480,20 @@ def test_pipeline_can_write_every_supported_format(
         (f"result_DA{expected_suffix}", "D_A"),
     ]
     if expected_suffix == ".npz":
-        assert saved[0][1]["metadata"] == {"method": "tabular"}
-        assert saved[1][1]["metadata"] == {"method": "pedigree_dominance"}
+        assert saved[0][1]["metadata"] == {
+            "method": "tabular",
+            "definition_policy": pipeline.matrix_definition_policy("A"),
+            "source_data_fingerprint": "sha256:pedigree",
+            "provenance_status": pipeline.VERIFIED_PROVENANCE_STATUS,
+            "matrix_fingerprint": "sha256:matrix",
+        }
+        assert saved[1][1]["metadata"] == {
+            "method": "pedigree_dominance",
+            "definition_policy": pipeline.matrix_definition_policy("D_A"),
+            "source_data_fingerprint": "sha256:pedigree",
+            "provenance_status": pipeline.VERIFIED_PROVENANCE_STATUS,
+            "matrix_fingerprint": "sha256:matrix",
+        }
     else:
         assert all("metadata" not in options for _, options in saved)
 
@@ -413,7 +513,41 @@ def test_pipeline_rejects_unsupported_output_formats(output_format, exception):
 def test_pipeline_npz_records_parameters_and_composed_sources(monkeypatch):
     matrix = object()
     saved_metadata = {}
+
+    def build_genomic(_prefix, **kwargs):
+        kwargs["_source_provenance"].update(
+            {
+                "source_data_fingerprint": "sha256:genotype",
+                "source_factor_fingerprint": "sha256:" + "a" * 64,
+            }
+        )
+        return matrix, ["a"]
+
+    def build_genomic_dominance(_prefix, **kwargs):
+        kwargs["_source_provenance"].update(
+            {
+                "source_data_fingerprint": "sha256:genotype",
+                "source_factor_fingerprint": "sha256:" + "b" * 64,
+            }
+        )
+        return matrix, ["a"]
+
     monkeypatch.setattr(pipeline.os.path, "exists", lambda _path: True)
+    monkeypatch.setattr(
+        pipeline,
+        "pedigree_fingerprint",
+        lambda _pedigree: "sha256:pedigree",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "capture_genotype_source",
+        lambda _source: ("sha256:genotype", None),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "matrix_fingerprint",
+        lambda _matrix, _ids: "sha256:matrix",
+    )
     monkeypatch.setattr(pipeline, "load_pedigree", lambda _path: object())
     monkeypatch.setattr(pipeline, "renumber_pedigree", lambda value: value)
     monkeypatch.setattr(
@@ -427,12 +561,12 @@ def test_pipeline_npz_records_parameters_and_composed_sources(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "build_g_matrix_vanraden",
-        lambda _prefix, **_kwargs: (matrix, ["a"]),
+        build_genomic,
     )
     monkeypatch.setattr(
         pipeline,
         "build_d_matrix_vitezica",
-        lambda _prefix, **_kwargs: (matrix, ["a"]),
+        build_genomic_dominance,
     )
     monkeypatch.setattr(pipeline, "build_e_matrix_hadamard", lambda value: value)
 
@@ -475,3 +609,15 @@ def test_pipeline_npz_records_parameters_and_composed_sources(monkeypatch):
     assert saved_metadata["H"]["tau"] == 1.2
     assert saved_metadata["H"]["sources"]["G"]["metadata"]["bending_val"] == 0.03
     assert saved_metadata["H_D"]["sources"]["D_G"]["metadata"]["bending_val"] == 0.004
+    assert saved_metadata["H"]["sources"]["A"]["provenance_verified"] is True
+    assert saved_metadata["H"]["sources"]["G"]["provenance_verified"] is True
+    assert (
+        saved_metadata["H"]["sources"]["G"]["metadata"]["source_factor_fingerprint"]
+        == "sha256:" + "a" * 64
+    )
+    assert saved_metadata["H_D"]["sources"]["D_A"]["provenance_verified"] is True
+    assert saved_metadata["H_D"]["sources"]["D_G"]["provenance_verified"] is True
+    assert (
+        saved_metadata["H_D"]["sources"]["D_G"]["metadata"]["source_factor_fingerprint"]
+        == "sha256:" + "b" * 64
+    )

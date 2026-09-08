@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+import hpmatrix.single_step as single_step
 from hpmatrix.single_step import HMatrixBuilder, build_hd_matrix
 
 PEDIGREE_IDS = ["1", "2", "3", "4"]
@@ -243,3 +244,82 @@ def test_h_rejects_regularization_that_overflows_target_blocks():
 
     with pytest.raises(ValueError, match="lambda_reg.*过大"):
         HMatrixBuilder(huge, ["animal"], huge, ["animal"]).compute(lambda_reg=1e308)
+
+
+@pytest.mark.parametrize("value", ["false", 1, 0, None, []])
+def test_h_requires_an_explicit_boolean_precision_option(value):
+    with pytest.raises(TypeError, match="use_float32"):
+        HMatrixBuilder(ADDITIVE, PEDIGREE_IDS, GENOMIC, GENOMIC_IDS).compute(
+            use_float32=value
+        )
+
+
+def test_h_tau_zero_skips_the_genomic_block_inverse(monkeypatch):
+    original = single_step._invert_spd
+    warnings = []
+
+    def tracked_inverse(block, warning):
+        warnings.append(warning)
+        if "G22" in warning:
+            raise AssertionError("tau=0 must not invert G22")
+        return original(block, warning)
+
+    monkeypatch.setattr(single_step, "_invert_spd", tracked_inverse)
+    observed, _ = HMatrixBuilder(
+        ADDITIVE,
+        PEDIGREE_IDS,
+        np.zeros_like(GENOMIC),
+        GENOMIC_IDS,
+    ).compute(tau=0.0, omega=0.5, lambda_reg=0.01)
+
+    canonical, _ = HMatrixBuilder(
+        ADDITIVE,
+        PEDIGREE_IDS,
+        GENOMIC,
+        GENOMIC_IDS,
+    ).compute(tau=0.0, omega=0.5, lambda_reg=0.01)
+    assert all("G22" not in warning for warning in warnings)
+    np.testing.assert_allclose(observed, canonical, rtol=0.0, atol=0.0)
+
+
+def test_h_tau_zero_fast_path_uses_the_shared_average_symmetry_target():
+    base = np.array([[1.0, 0.0], [8e-11, 1.0]])
+    omega = 0.999999
+
+    observed, ids = HMatrixBuilder(
+        base,
+        ["a", "b"],
+        np.zeros((2, 2)),
+        ["a", "b"],
+    ).compute(tau=0.0, omega=omega)
+
+    symmetric_target = np.array([[1.0, 4e-11], [4e-11, 1.0]])
+    assert ids == ["a", "b"]
+    np.testing.assert_allclose(
+        observed,
+        symmetric_target / (1.0 - omega),
+        rtol=1e-15,
+        atol=1e-15,
+    )
+    np.testing.assert_array_equal(observed, observed.T)
+
+
+def test_h_cross_block_symmetrization_avoids_finite_addition_overflow():
+    maximum = np.finfo(np.float64).max
+    additive = np.array(
+        [
+            [maximum, 0.75 * maximum],
+            [0.75 * maximum, maximum],
+        ]
+    )
+
+    observed, ids = HMatrixBuilder(
+        additive,
+        ["pedigree-only", "genotyped"],
+        np.ones((1, 1)),
+        ["genotyped"],
+    ).compute(tau=0.0, omega=0.0)
+
+    assert ids == ["pedigree-only", "genotyped"]
+    assert np.isfinite(observed).all()
+    np.testing.assert_array_equal(observed, additive)

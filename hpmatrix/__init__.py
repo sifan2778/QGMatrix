@@ -11,22 +11,96 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS = {
+    "AUTO_DA_INVERSE_POLICY": (
+        ".pedigree_inverse",
+        "AUTO_DA_INVERSE_POLICY",
+    ),
+    "HENDERSON_A_INVERSE_POLICY": (
+        ".additive_inverse",
+        "HENDERSON_A_INVERSE_POLICY",
+    ),
+    "AUTO_DG_INVERSE_POLICY": (
+        ".dominance_inverse",
+        "AUTO_DG_INVERSE_POLICY",
+    ),
+    "AUTO_DG_WOODBURY_MIN_INDIVIDUAL_TO_MARKER_RATIO": (
+        ".dominance_inverse",
+        "AUTO_DG_WOODBURY_MIN_INDIVIDUAL_TO_MARKER_RATIO",
+    ),
+    "AUTO_FULL_SIB_MIN_INDIVIDUAL_TO_CLASS_RATIO": (
+        ".pedigree_inverse",
+        "AUTO_FULL_SIB_MIN_INDIVIDUAL_TO_CLASS_RATIO",
+    ),
     "AUTO_G_INVERSE_POLICY": (".genomic_inverse", "AUTO_G_INVERSE_POLICY"),
     "AUTO_WOODBURY_MIN_INDIVIDUAL_TO_MARKER_RATIO": (
         ".genomic_inverse",
         "AUTO_WOODBURY_MIN_INDIVIDUAL_TO_MARKER_RATIO",
     ),
+    "DEFAULT_MAX_INVERSE_RESIDUAL": (
+        ".linalg",
+        "DEFAULT_MAX_INVERSE_RESIDUAL",
+    ),
     "CONFIG": (".cli", "CONFIG"),
     "HMatrixBuilder": (".single_step", "HMatrixBuilder"),
     "InverseMethod": (".linalg", "InverseMethod"),
     "InverseResult": (".linalg", "InverseResult"),
+    "PedigreeAdditiveInverseDiagnostics": (
+        ".additive_inverse",
+        "PedigreeAdditiveInverseDiagnostics",
+    ),
+    "PedigreeAdditiveInverseMetadata": (
+        ".additive_inverse",
+        "PedigreeAdditiveInverseMetadata",
+    ),
+    "PedigreeAdditiveInverseResult": (
+        ".additive_inverse",
+        "PedigreeAdditiveInverseResult",
+    ),
+    "PedigreeDominanceInverseResult": (
+        ".pedigree_inverse",
+        "PedigreeDominanceInverseResult",
+    ),
     "GInverseSelection": (".genomic_inverse", "GInverseSelection"),
     "GenomicInverseResult": (".genomic_inverse", "GenomicInverseResult"),
+    "DGInverseSelection": (".dominance_inverse", "DGInverseSelection"),
+    "DAInversePartition": (".pedigree_inverse", "DAInversePartition"),
+    "DAInverseSelection": (".pedigree_inverse", "DAInverseSelection"),
+    "GenomicDominanceInverseResult": (
+        ".dominance_inverse",
+        "GenomicDominanceInverseResult",
+    ),
+    "ComponentInverseDiagnostics": (
+        ".single_step_inverse",
+        "ComponentInverseDiagnostics",
+    ),
+    "SingleStepInverseDiagnostics": (
+        ".single_step_inverse",
+        "SingleStepInverseDiagnostics",
+    ),
+    "SingleStepInverseResult": (
+        ".single_step_inverse",
+        "SingleStepInverseResult",
+    ),
     "RelationshipMatrix": (".api", "RelationshipMatrix"),
     "build_a": (".api", "build_a"),
+    "build_a_inverse": (".api", "build_a_inverse"),
+    "build_a_inverse_from_pedigree": (
+        ".additive_inverse",
+        "build_a_inverse_from_pedigree",
+    ),
     "build_a_matrix_tabular": (".pedigree", "build_a_matrix_tabular"),
     "build_da": (".api", "build_da"),
+    "build_da_inverse": (".api", "build_da_inverse"),
+    "build_da_inverse_from_pedigree": (
+        ".pedigree_inverse",
+        "build_da_inverse_from_pedigree",
+    ),
     "build_dg": (".api", "build_dg"),
+    "build_dg_inverse": (".api", "build_dg_inverse"),
+    "build_dg_inverse_vitezica": (
+        ".dominance_inverse",
+        "build_dg_inverse_vitezica",
+    ),
     "build_d_matrix_from_pedigree": (".pedigree", "build_d_matrix_from_pedigree"),
     "build_d_matrix_vitezica": (".genomic", "build_d_matrix_vitezica"),
     "build_e": (".api", "build_e"),
@@ -39,8 +113,18 @@ _EXPORTS = {
     ),
     "build_g_matrix_vanraden": (".genomic", "build_g_matrix_vanraden"),
     "build_h": (".api", "build_h"),
+    "build_h_inverse": (".api", "build_h_inverse"),
     "build_hd": (".api", "build_hd"),
+    "build_hd_inverse": (".api", "build_hd_inverse"),
     "build_hd_matrix": (".single_step", "build_hd_matrix"),
+    "build_single_step_inverse": (
+        ".single_step_inverse",
+        "build_single_step_inverse",
+    ),
+    "assemble_single_step_inverse": (
+        ".single_step_inverse",
+        "assemble_single_step_inverse",
+    ),
     "build_parser": (".cli", "build_parser"),
     "calculate_allele_frequencies": (".genomic", "calculate_allele_frequencies"),
     "cg_solve": (".linalg", "cg_solve"),
@@ -64,6 +148,14 @@ _EXPORTS = {
     "select_g_inverse_method": (
         ".genomic_inverse",
         "select_g_inverse_method",
+    ),
+    "select_dg_inverse_method": (
+        ".dominance_inverse",
+        "select_dg_inverse_method",
+    ),
+    "select_da_inverse_method": (
+        ".pedigree_inverse",
+        "select_da_inverse_method",
     ),
     "save_matrix": (".io", "save_matrix"),
     "solution_error": (".linalg", "solution_error"),

@@ -9,6 +9,7 @@ import numpy as np
 import scipy.linalg
 
 from ._logging import log
+from .linalg import _symmetrize_blocks_in_place
 from .validation import normalize_ids, validate_relationship_matrix
 
 
@@ -52,26 +53,52 @@ def _align_matrix_ids(
     )
 
 
+def _regularize_block(block: np.ndarray, lambda_reg: float) -> np.ndarray:
+    """Apply the legacy diagonal ridge to one target block."""
+
+    if lambda_reg > 0:
+        regularized = np.array(block, dtype=np.float64, copy=True)
+        try:
+            with np.errstate(over="raise", invalid="raise"):
+                regularized.flat[:: regularized.shape[0] + 1] += lambda_reg
+        except FloatingPointError as exc:
+            raise ValueError("lambda_reg 对当前 H/H_D 数值尺度过大") from exc
+        return regularized
+    return block
+
+
 def _regularize_blocks(
     a22: np.ndarray, g22: np.ndarray, lambda_reg: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """Apply the legacy diagonal regularization to the two target blocks."""
 
-    if lambda_reg > 0:
-        # Preserve the historical float64 arithmetic without allocating two
-        # additional dense identity matrices.
-        a22_regularized = np.array(a22, dtype=np.float64, copy=True)
-        g22_regularized = np.array(g22, dtype=np.float64, copy=True)
-        try:
-            with np.errstate(over="raise", invalid="raise"):
-                a22_regularized.flat[:: a22_regularized.shape[0] + 1] += lambda_reg
-                g22_regularized.flat[:: g22_regularized.shape[0] + 1] += lambda_reg
-        except FloatingPointError as exc:
-            raise ValueError("lambda_reg 对当前 H/H_D 数值尺度过大") from exc
-    else:
-        a22_regularized = a22
-        g22_regularized = g22
-    return a22_regularized, g22_regularized
+    return _regularize_block(a22, lambda_reg), _regularize_block(g22, lambda_reg)
+
+
+def _symmetric_cross_block(
+    matrix: np.ndarray,
+    row_indices: list[int],
+    column_indices: list[int],
+) -> np.ndarray:
+    """Extract one block from the same averaged target used by ``invert_spd``."""
+
+    block = matrix[np.ix_(row_indices, column_indices)]
+    block *= 0.5
+    block_size = 512
+    for row_start in range(0, len(row_indices), block_size):
+        row_stop = min(row_start + block_size, len(row_indices))
+        for column_start in range(0, len(column_indices), block_size):
+            column_stop = min(column_start + block_size, len(column_indices))
+            block[row_start:row_stop, column_start:column_stop] += (
+                matrix[
+                    np.ix_(
+                        column_indices[column_start:column_stop],
+                        row_indices[row_start:row_stop],
+                    )
+                ].T
+                * 0.5
+            )
+    return block
 
 
 def _finite_real_option(value: Any, name: str, *, nonnegative: bool = False) -> float:
@@ -94,14 +121,26 @@ def _finite_real_option(value: Any, name: str, *, nonnegative: bool = False) -> 
     return normalized
 
 
+def _bool_option(value: Any, name: str) -> bool:
+    """Accept only explicit booleans for precision-affecting options."""
+
+    if not isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} 必须是布尔值")
+    return bool(value)
+
+
 def _invert_spd(block: np.ndarray, singular_warning: str) -> np.ndarray:
     """Invert one target block with the historical Cholesky/pinv fallback."""
 
     n22 = int(block.shape[0])
     try:
         factor, lower = scipy.linalg.cho_factor(block, lower=True, check_finite=False)
+        identity = np.eye(n22, dtype=np.float64, order="F")
         return scipy.linalg.cho_solve(
-            (factor, lower), np.eye(n22, dtype=np.float64), check_finite=False
+            (factor, lower),
+            identity,
+            overwrite_b=True,
+            check_finite=False,
         )
     except np.linalg.LinAlgError:
         log(singular_warning)
@@ -142,16 +181,46 @@ def _build_aligned_matrix(
     """Build aligned blocks while releasing each dense temporary after use."""
 
     a22 = base_matrix[np.ix_(genomic_indices_in_a, genomic_indices_in_a)]
-    g22 = genomic_matrix[np.ix_(genomic_indices_in_g, genomic_indices_in_g)]
-    a12 = base_matrix[np.ix_(pedigree_only_indices, genomic_indices_in_a)]
-    a22_regularized, g22_regularized = _regularize_blocks(a22, g22, lambda_reg)
+    _symmetrize_blocks_in_place(a22)
+    a12 = _symmetric_cross_block(
+        base_matrix,
+        pedigree_only_indices,
+        genomic_indices_in_a,
+    )
+
+    if tau == 0.0:
+        # The genomic term is multiplied by zero.  Avoid materializing G22 and
+        # its O(m^3) inverse; derive H22 directly from the regularized A22 term.
+        a22_regularized = _regularize_block(a22, lambda_reg)
+        if omega == 1.0:
+            # Preserve the historical Moore-Penrose result for a zero mixed
+            # inverse.  Direct H^-1 correctly rejects this singular case.
+            delta = -a22.copy()
+        else:
+            # Reuse the one matrix-sized correction allocation as H22.
+            delta = a22_regularized.copy()
+            delta /= 1.0 - omega
+            delta -= a22
+    else:
+        g22 = genomic_matrix[np.ix_(genomic_indices_in_g, genomic_indices_in_g)]
+        _symmetrize_blocks_in_place(g22)
+        a22_regularized, g22_regularized = _regularize_blocks(
+            a22,
+            g22,
+            lambda_reg,
+        )
+        log("正在对 G22 求逆...")
+        g22_inverse = _invert_spd(
+            g22_regularized,
+            "警告: G22 奇异，使用伪逆 (pinv)...",
+        )
 
     log("正在对 A22 求逆...")
     a22_inverse = _invert_spd(a22_regularized, "警告: A22 奇异，使用伪逆 (pinv)...")
-    log("正在对 G22 求逆...")
-    g22_inverse = _invert_spd(g22_regularized, "警告: G22 奇异，使用伪逆 (pinv)...")
-    delta = _compute_target_delta(a22, a22_inverse, g22_inverse, tau, omega)
-    del a22, g22, a22_regularized, g22_regularized, g22_inverse
+    if tau != 0.0:
+        delta = _compute_target_delta(a22, a22_inverse, g22_inverse, tau, omega)
+        del g22, g22_regularized, g22_inverse
+    del a22, a22_regularized
 
     log("正在计算修正项并组装 H 矩阵...")
     projection = a12 @ a22_inverse
@@ -164,6 +233,7 @@ def _build_aligned_matrix(
     gc.collect()
 
     h_matrix = base_matrix.copy()
+    _symmetrize_blocks_in_place(h_matrix)
     log("正在应用 H22 修正...")
     h_matrix[np.ix_(genomic_indices_in_a, genomic_indices_in_a)] += delta
     del delta
@@ -218,6 +288,7 @@ class HMatrixBuilder:
 
         tau = _finite_real_option(tau, "tau")
         omega = _finite_real_option(omega, "omega")
+        use_float32 = _bool_option(use_float32, "use_float32")
         lambda_reg = _finite_real_option(lambda_reg, "lambda_reg", nonnegative=True)
 
         log(

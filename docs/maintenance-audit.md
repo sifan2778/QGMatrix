@@ -1,8 +1,8 @@
 # HPMatrix 功能、算法与性能维护审计
 
-> 审计日期：2026-09-08
+> 审计日期：2026-09-09
 > 审计对象：`README.md`、拆分前 Git 基线中的两个源码文件，以及拆分后的 `hpmatrix/` 包、公开 API、CLI、I/O、流水线与兼容入口
-> 当前决策：机械拆分、稠密矩阵公开 API/输出契约、源感知 G⁻¹ 的 Cholesky/Woodbury 后端和首轮 P0 修复已完成；项目可作为研究预览版使用，尚未达到正式开源稳定版门槛
+> 当前决策：机械拆分、稠密矩阵公开 API/输出契约、A⁻¹/D_A⁻¹/G⁻¹/D_G⁻¹/H⁻¹/H_D⁻¹ 的专用稠密路径和首轮 P0 修复已完成；项目可作为研究预览版使用，尚未达到正式开源稳定版门槛
 
 ## 1. 文档目的与证据等级
 
@@ -22,17 +22,22 @@ README 中记录的 2026-07-09 stage3 和 2026-09-07 HET01 作业结果属于“
 
 - H/H_D、CLI、pipeline 与 `CONFIG` 的 canonical 默认统一为 `lambda_reg=0`；显式 `1e-4` 精确保留旧双块 ridge 结果。
 - 全缺失 SNP 从 G/D_G 的分子与分母同时排除；`0/1/2/NaN` 输入域、零信息标记集和块大小已有明确校验。
-- 新增 `invert_spd` 严格接口；伪逆必须显式选择，并返回方法、λ、秩和针对真实目标的残差。旧 `safe_inv_spd` 仅保留兼容语义。
+- 新增 `invert_spd` 严格接口；伪逆必须显式选择，并返回方法、λ、秩和针对真实目标的残差。包级 exact inverse 默认再以 `max_residual=1e-8` 拒绝残差不合格的病态结果；旧 `safe_inv_spd` 仅保留兼容语义。
 - CSV/NPY/NPZ 行列 ID、形状、数值、有限性和对称性统一校验；整数/字符串 ID 对齐、重复 ID、G 非 A 子集均明确处理。
 - 系谱改用迭代拓扑代次计算，拒绝真实个体 ID=0、重复、自亲和环；D_A 的现有非近交公式保持不变，但临时矩阵改为有限行块。
 - H 的 float32 选择改为单次调用的局部状态，密集临时量在最后使用后释放；pipeline 不再保留 E/H/H_D，并在最后消费者完成后释放源矩阵。
 - 新增带标签 `RelationshipMatrix` 及七个包级构建器；每种 A、D_A、G、D_G、E、H、H_D 都能由 Python API 输出并生成带同一 ID 顺序的完整逆。
+- 新增 `build_a_inverse` 与 CLI `build_A_inverse`；按 Henderson 的 `(I-P)'D^-1(I-P)` 直接构造与当前 tabular A 一致的完整稠密 A⁻¹，总体为 O(n²)，不再对 A 做通用 O(n³) 分解。
+- 新增 `build_da_inverse` 与 CLI `build_DA_inverse`；对当前非近交、对角固定为 1 的 D_A，在 `2k<n` 时使用精确全同胞类压缩，在 `2k>=n` 时使用完整 Cholesky，k 为无序完整双亲类数。
 - 新增源感知 `build_g_inverse` 与 CLI `build_G_inverse`；可从 PLINK 中心化基因型因子构建精确稠密 G⁻¹，并以固定 `auto-v1` 边界在 Cholesky 与 Woodbury 之间选择。
-- 新增自包含 NPZ schema，保存格式版本、矩阵类型、构建参数、复合矩阵来源和逆诊断；CSV/NPY 保留为纯数值交换格式。
+- 新增 `build_dg_inverse` 与 CLI `build_DG_inverse`；CSV/PLINK 共用 Vitezica 因子路径，auto 在正总 ridge 且 `2q<n` 时使用精确 Woodbury，零总 ridge 使用严格 Cholesky。
+- 新增 `build_h_inverse` / `build_hd_inverse` 及对应 CLI；直接组装 canonical block precision，不先构造 H/H_D，不提供 legacy lambda，并拒绝把带诊断的 component pinv 当作 exact 分量逆。
+- 新增自包含 NPZ schema，保存格式版本、矩阵类型、构建参数、复合矩阵来源和逆诊断；矩阵指纹 v2 绑定 ID 顺序、精确 dtype 与规范化字节序后的数值字节，产物指纹再绑定 kind 和完整 metadata；CSV/NPY 保留为纯数值交换格式。
 - CLI 新增规范名称 `build_DG` 和通用 `invert`，pipeline 可统一输出 CSV/NPY/NPZ；旧 `build_D` 继续兼容。
 - D_G 的 CSV/BED 后端统一为显式 `bending_val`，默认均为 0；旧 CSV 的 `0.001 I` 可显式复现。
+- 所有公开逆仍返回并可保存完整 n×n 稠密矩阵，返回空间和输出至少为 O(n²)。GEMM、Cholesky、三角求解和 SVD 继续复用 NumPy/SciPy 所链接的 BLAS/LAPACK，没有重写底层数值内核。
 
-这些修复由 427 项本地测试覆盖，其中包括 57 项 G 逆专项测试和 3 项 CLI 增量测试；它们尚不能替代跨软件黄金数据与大规模基准。
+这些修复已有针对专用逆边界、数值等价、API/CLI、I/O 与失败语义的本地测试；最终通过数以最终 CI 为准，不在合并前审计中预填。它们尚不能替代跨软件黄金数据与大规模基准。
 
 ## 2. 当前功能覆盖
 
@@ -47,12 +52,84 @@ README 中记录的 2026-07-09 stage3 和 2026-09-07 HET01 作业结果属于“
 | 单步显性矩阵 H_D | `build_hd_matrix` | 将 D_A/D_G 送入同一个 Martini 分块构造器 | 继承 D_A、D_G、H 的全部假设和风险 |
 | 带标签稠密矩阵 API | `RelationshipMatrix`、七个 `build_*`、`load_relationship_matrix` | 将数值、ID、类型、来源和逆诊断作为一个产物传递 | 七类矩阵及其完整逆覆盖 CSV/NPY/NPZ 往返测试 |
 | 稠密完整逆 | `RelationshipMatrix.inverse`、`invert_matrix`、CLI `invert`、低层 `invert_spd` | 新接口严格 Cholesky/显式伪逆；旧 `safe_inv_spd` 仍默认 `(K+1e-4 I)^{-1}` 并回退 | 新接口返回方法、λ、秩和残差；旧接口不用于新代码 |
+| 系谱直接 A⁻¹ | `build_a_inverse`、`build_a_inverse_from_pedigree`、CLI `build_A_inverse` | Henderson `A^-1=(I-P)'D^-1(I-P)`；含当前 tabular A 的亲本近交系数 | 精确完整稠密输出；总体 O(n²)，无隐式 ridge/pinv |
+| 当前 D_A 的专用逆 | `build_da_inverse`、`build_da_inverse_from_pedigree`、CLI `build_DA_inverse` | 全同胞类均值/对比精确分解或完整 Cholesky；auto 边界 `2k<n` | 只针对当前非近交、对角 1 目标；显式 pinv 回退不享受压缩保证 |
 | PLINK 源感知 G⁻¹ | `build_g_inverse`、`build_g_inverse_vanraden`、CLI `build_G_inverse` | 同一 VanRaden 目标的精确 Cholesky 或 Woodbury 完整逆；auto-v1 使用总 ridge 与 n/q 决策 | 输出 `G_inverse` 并保存源统计、选择策略、方法、秩和真实残差 |
+| CSV/PLINK 源感知 D_G⁻¹ | `build_dg_inverse`、`build_dg_inverse_vitezica`、CLI `build_DG_inverse` | 同一 Vitezica 目标的精确 Cholesky/Woodbury 完整逆；正 ridge 的 auto 边界为 `2q<n` | 零 ridge 保留严格 Cholesky；秩不足时不静默 pinv |
+| canonical H⁻¹/H_D⁻¹ | `build_h_inverse`、`build_hd_inverse`、`build_single_step_inverse` 及对应 CLI | `K_base^-1 + embed(tau*K_genomic^-1 - omega*K_base22^-1)` | 不构造 H/H_D；只接受 exact 分量，不提供 legacy lambda；诊断范围是分量/校正块 |
 | CG/PCG | `cg_solve`、`pcg_solve` | 从零初值求解 SPD 线性系统 | 零 RHS 与真实退出残差已修复；仍缺结构化终止状态 |
 | 配子/单倍型关系矩阵 | 无 | 无 | 明确的功能缺口 |
 | 通用交换输出 | CSV、NPY+ID sidecar、带版本元数据的 NPZ | 自定义稠密格式 | 三种格式可用；尚无 BLUPF90、HIBLUP、ASReml 等专用稀疏/三元组适配器 |
 
-当前稠密产物 kind 为 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及对应的 `*_inverse`。CSV 和 NPY 是数值交换格式；NPZ 是自包含、可审计格式，必含 `matrix`、`ids` 和 JSON metadata 标量，metadata 必含 `format="HPmatrix"` 与 `format_version=1`。该 schema 仍是 HPmatrix 自有格式，不能冒充目标育种软件的专用输入格式。
+当前稠密产物 kind 为 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及对应的 `*_inverse`。A、D_A、G、D_G、H、H_D 的逆有专用入口，E 的逆使用通用入口；两类入口都能保留 ID 并输出 CSV、NPY+ID sidecar 或 NPZ。CSV 和 NPY 是数值交换格式；NPZ 是自包含、可审计格式，必含 `matrix`、`ids` 和 JSON metadata 标量，metadata 必含 `format="HPmatrix"` 与 `format_version=1`。当前矩阵指纹 v2 对 ID 顺序、精确 dtype 和小端规范数值字节做 SHA-256，不再通过 float64 转换而丢失大整数差异；产物指纹再覆盖 kind 与完整 metadata。该机制用于损坏和错配检测，不是带密钥的真实性签名。该 schema 仍是 HPmatrix 自有格式，不能冒充目标育种软件的专用输入格式。
+
+### 2.1 专用稠密逆调用面
+
+Python 端直接返回可继续传给下游或 `.save()` 的 `RelationshipMatrix`：
+
+```python
+from hpmatrix import (
+    build_a,
+    build_a_inverse,
+    build_da,
+    build_da_inverse,
+    build_dg,
+    build_dg_inverse,
+    build_g,
+    build_g_inverse,
+    build_h_inverse,
+    build_hd_inverse,
+)
+
+A = build_a("data/pedigree.txt")
+A_inv = build_a_inverse("data/pedigree.txt")
+D_A = build_da("data/pedigree.txt")
+D_A_inv = build_da_inverse("data/pedigree.txt", inverse_method="auto")
+G = build_g("data/geno", bending_val=0.01)
+G_inv = build_g_inverse("data/geno", bending_val=0.01)
+D_G = build_dg("data/geno", bending_val=0.01)
+D_G_inv = build_dg_inverse("data/geno", bending_val=0.01)
+H_inv = build_h_inverse(A, G, additive_inverse=A_inv, genomic_inverse=G_inv)
+H_D_inv = build_hd_inverse(
+    D_A,
+    D_G,
+    pedigree_inverse=D_A_inv,
+    genomic_inverse=D_G_inv,
+)
+H_inv.save("output/H_inverse.npz")
+H_D_inv.save("output/HD_inverse.npz")
+```
+
+CLI 端的对应入口均要求显式输出路径；single-step 的分量逆文件是可选的，未给出的分量使用严格 Cholesky：
+
+```bash
+hpmatrix build_A_inverse --pedigree data/pedigree.txt --out output/A_inverse.npz
+hpmatrix build_DA_inverse --pedigree data/pedigree.txt --method auto --out output/DA_inverse.npz
+hpmatrix build_G_inverse --bfile data/geno --bending 0.01 --method auto --out output/G_inverse.npz
+hpmatrix build_DG_inverse --genotype data/geno --bending 0.01 --method auto --out output/DG_inverse.npz
+hpmatrix build_H_inverse --amatrix output/A.npz --gmatrix output/G.npz --ainverse output/A_inverse.npz --ginverse output/G_inverse.npz --out output/H_inverse.npz
+hpmatrix build_HD_inverse --damatrix output/DA.npz --dgmatrix output/DG.npz --dainverse output/DA_inverse.npz --dginverse output/DG_inverse.npz --out output/HD_inverse.npz
+```
+
+这些命令不会创建稀疏/因子化产物；每个 `--out` 仍写出完整 O(n²) 逆。H/H_D 的专用直接逆命令有意没有 `--lambda-reg` 或 pinv fallback。
+
+### 2.2 当前 auto 边界与残差质量门
+
+下表是发布可依赖的确定性选择契约。`n` 为个体数；`k` 为 D_A 中无序完整双亲类数；G 的 `q` 为均值填补、中心化后非零的标记列数；D_G 的 `q` 为非零 Vitezica 编码列数；`delta=bending_val+lambda_reg`。
+
+| 专用逆入口 | `auto` 的当前确定性边界 |
+|---|---|
+| A⁻¹ | 无后端 auto；固定使用 Henderson 直接累计 |
+| D_A⁻¹ | `k=0` 用解析对角路径；`2k<n` 用 `full_sib`；`2k>=n`（含等号）用 Cholesky |
+| G⁻¹ | 先要求 `delta>0`；`2q<n` 用 Woodbury；`2q>=n`（含等号）用 Cholesky；`delta=0` 直接拒绝 exact inverse |
+| D_G⁻¹ | `delta=0` 用严格 Cholesky；`delta>0` 且 `2q<n` 用 Woodbury；`delta>0` 且 `2q>=n` 用 Cholesky |
+| H⁻¹/H_D⁻¹ | 顶层没有 Cholesky/Woodbury auto；`tau=0` 要求 `omega<1`，此时基因组逆分量标为 unused；其余缺失分量使用零 ridge、无 pinv fallback 的严格 Cholesky |
+
+`2q<n` 和 `2k<n` 是稳定、可复现的维度政策，不是所有 BLAS、线程数和硬件上的实测速率交叉点。显式选择后端时实现服从调用者选择，但仍执行该后端的数学前置条件；不会因失败静默切换算法。
+
+包级 `RelationshipMatrix.inverse`、`invert_matrix`、六个专用逆构建器及对应 CLI 的 exact 结果默认使用 `max_residual=1e-8`。对 `R=K_target K_inverse-I`，发布门同时要求 `max(abs(R))<=max_residual` 与 `||R||_F/sqrt(n)<=max_residual`；Cholesky、Woodbury 或 Henderson 成功但残差超门，仍必须拒绝结果。应优先修复尺度/条件数或增加科学上合理的 ridge，只有审阅完整诊断后才允许放宽阈值。float32 目标常受单精度舍入上限影响而不能通过 `1e-8`，实现不自动放宽；使用者应审阅两个残差后显式设置阈值（常见约 `1e-6`，但依问题而定）。秩亏 pinv 不接受 exact-identity 门，因为 `K K^+` 本来不等于 I，但其 method、rank 和 identity residual 必须保留。
+
+H⁻¹/H_D⁻¹ 为避免先物化 H/H_D，只把同一阈值用于已有诊断的分量逆或内部计算的分量逆，并检查最终基因型 precision 块；它不提供全局 `||H H^-1-I||` 证书。显式信任无诊断旧产物时，`max_residual` 也无法替调用者补造证据。NPZ 重载会重新执行记录诊断与阈值的一致性检查，但不会代替基于原矩阵重新计算残差。
 
 当前实现不包含多倍体、maternal、X 染色体、metafounder、APY、稀疏 A 逆、外部基础群频率、标记权重或完整 marker QC 管线。它们应作为新增能力规划，不能在本轮拆分中被表述为已有功能。
 
@@ -139,13 +216,44 @@ $$
 
 专用精确逆入口首先要求 δ>0：样本中心化保证常数向量位于未正则化 G 的零空间，因此 δ=0 时不存在精确完整逆，`auto`、显式 `cholesky` 和显式 `woodbury` 都直接拒绝。通过该前置条件后，固定 `auto-v1` 策略只在 `2q<n` 时选择 Woodbury；`2q=n` 的等号边界和 `2q>n` 均选择 Cholesky。显式后端服从用户选择，不静默切换。选择策略、请求/实际后端、选择原因、n/q、s、总 ridge、秩和真实算子残差会进入 `RelationshipMatrix` 元数据或诊断，NPZ 可完整保存。
 
+#### P0-6（已解决）：不能把分量伪逆代入 canonical single-step 精度恒等式
+
+**已验证事实。** 对 `K_base=A, K_genomic=G` 或 `K_base=D_A, K_genomic=D_G`，令 `K_base22` 为按基因型 ID 取得的系谱矩阵主子块，canonical 直接逆为
+
+$$
+K_H^{-1}=K_{base}^{-1}+E_g\left(
+\tau K_{genomic}^{-1}-\omega K_{base22}^{-1}
+\right)E_g^\mathsf T.
+$$
+
+这里 `K_base22^-1` 是主子矩阵的逆，不是从 `K_base^-1` 切出的主块。该恒等式来自 canonical Martini 分块构造，仅在三个分量都是真正可逆、且逆与输入矩阵完全对应时成立。一般而言，分别替换为 Moore–Penrose 伪逆后，右式不等于完整 H/H_D 的 Moore–Penrose 伪逆。
+
+**本轮处理。** `build_h_inverse`、`build_hd_inverse` 与两个 CLI 直接组装上述 precision correction，不先构造 H/H_D。缺失分量只用 `lambda_reg=0, fallback="raise"` 的严格 Cholesky；带结构化诊断的 pinv 或非零 inverse ridge 分量会被拒绝。预计算 A/G/D_A/D_G 逆默认还要通过完整矩阵或规范化系谱/基因型源指纹核验，A22/D_A22 核对实际主子矩阵指纹，防止相同 ID、不同源数据被静默混用。旧产物和裸数组缺少这种 provenance，只有调用者独立确认后才能显式设置 `trust_provided_inverses=True`。公开 API 不提供 legacy `lambda_reg`，因为旧 H/H_D 构建器的正 lambda 同时改变多个块，右式不是那个目标的精确逆。
+
+直接结果只记录分量诊断和校正块范数，不伪造全局 `||K_H K_H^-1-I||`：计算这个证书需要物化 K_H，会抵消直接路径的主要收益。需要整个 legacy ridged H/H_D 或 Moore–Penrose 结果时，应先构造那个完整矩阵，再显式使用通用逆 API。
+
 ### 4.2 P1：首个稳定版前应解决
 
 #### P1-1：D_A 不是一般近交群体的完整显性关系矩阵
 
-**已验证事实。** 当前非对角公式和固定对角 1 与当前 AGHmatrix 的 C++ 实现形式一致，且全同胞小样例得到预期的 `0.25`。但源码和 README 均承认它忽略完整近交影响。
+**已验证事实。** 当前非对角公式和固定对角 1 与当前 AGHmatrix 的 C++ 实现形式一致，且全同胞小样例得到预期的 `0.25`。但源码和 README 均承认它忽略完整近交影响。对双亲均已知的 i、j，当前目标为
 
-建议将方法名和文档限定为 `cockerham_noninbred`；检测到非零近交系数时至少发出结构化警告，完整近交/Jacquard 定义作为另一算法实现。
+$$
+(D_A)_{ij}=\frac14\left(
+A_{s_i s_j}A_{d_i d_j}+A_{s_i d_j}A_{d_i s_j}
+\right),\qquad (D_A)_{ii}=1.
+$$
+
+**本轮逆路径。** `build_da_inverse` 按相同无序双亲对分成 k 个类。类 g 大小为 n_g、类关系为 c_gh 时，`D_A+lambda I` 的正交类均值系统满足
+
+$$
+B_{gg}=1+\lambda+(n_g-1)c_{gg},\qquad
+B_{gh}=\sqrt{n_gn_h}\,c_{gh},
+$$
+
+类内对比特征值为 `1+lambda-c_gg`。分解 B 并展开均值/对比得到当前完整动物 D_A 目标的精确稠密逆；缺失任一亲本的孤立行按 `1/(1+lambda)` 解析处理。auto 仅在 `2k<n` 时选择该路径，等号和更大 k 选择完整 Cholesky。复杂度量级为 O(n²+k³)，但输出仍为 O(n²)。显式 `fallback="pinv"` 会在 SPD 路径失败后物化完整 D_A 再求 pinv，因此不应宣称为压缩优化。
+
+**科学边界。** [Hoeschele 与 VanRaden 1991](https://doi.org/10.3168/jds.S0022-0302(91)78203-9) 的快速结果针对增广的 sire×dam subclass 效应精度；该联合模型可以稀疏构造，但把 subclass 边缘化到完整动物层通常需要 Schur 补并产生稠密矩阵。不能把其“增广子类精度”直接表述为一般动物 D_A⁻¹，更不能据此声称已解决近交 D_A。建议将方法名和文档限定为 `cockerham_noninbred`；检测到非零近交系数时至少发出结构化警告，完整近交/Jacquard 定义作为另一算法实现。
 
 #### P1-2：原始关系矩阵和数值稳定化矩阵没有分层
 
@@ -169,6 +277,8 @@ $$
 
 **本轮处理。** CSV 按每个位点实际观测样本计算频率并正确均值填充；CSV 与 BED 现共用显式 `bending_val`，默认均为 0。等价剂量输入在相同参数下得到同一 D_G；旧 CSV 固定 `0.001 I` 的结果可显式传 `bending_val=0.001` 复现。
 
+源感知 `build_dg_inverse` 同时接受 CSV 和 PLINK。令 W 为 q 个非零 Vitezica 编码列、s_D 为当前缩放、`delta=bending_val+lambda_reg`；δ>0 时 Woodbury 对偶系统为 `W'W+s_D*delta*I_q`。auto 仅在 δ>0 且 `2q<n` 时选 Woodbury；δ=0 时保留严格 Cholesky，因为 D_G 在 W 满行秩时可能正定。零 ridge 秩不足会明确失败，不会静默转为 pinv；有意求伪逆必须物化 D_G 后调用通用 API。
+
 #### P1-6：配子关系矩阵和主流软件导出尚未实现
 
 **已验证事实。** 仓库没有配子/单倍型关系矩阵，也没有 BLUPF90、HIBLUP、ASReml 等常用矩阵或逆矩阵格式。新增前应先定义生物学对象、倍性、相位要求、ID 编码和目标软件格式，避免只增加一个含糊的 `gametic` 名称。
@@ -187,17 +297,25 @@ $$
 
 | 优先级 | 路径 | 复杂度/峰值来源 | 维护建议 |
 |---|---|---|---|
-| P1 | A | 稠密 `n×n` 存储为 O(n²)，逐个体填行总体 O(n²) | 保留稠密参考实现；增加直接构造稀疏 A 逆的生产路径 |
-| P1 | D_A | A 与 D 仍为 O(n²)；四个完整 n² 高级索引临时量已改为最多 512 行的块 | 下一步考虑三角存储或直接稀疏目标；用基准确认块大小 |
+| P1 | A | 稠密 `n×n` 存储为 O(n²)，逐个体填行总体 O(n²) | 保留稠密参考实现；大规模下优先直接 A⁻¹ 或后续算子接口 |
+| P1 | 专用 A⁻¹ | Henderson 累计本身是局部稀疏更新；当前亲本近交递推、结构化残差和完整输出使总体为 O(n²) | 已消除通用 O(n³) 分解；后续增加稀疏/三元组输出以避开 n² 下界 |
+| P1 | D_A | A 与 D 仍为 O(n²)；四个完整 n² 高级索引临时量已改为最多 512 行的块 | 下一步考虑三角存储；用基准确认块大小 |
+| P1 | 专用 D_A⁻¹ | `full_sib` 为 O(n²+k³)，完整 Cholesky 为 O(n³)；两者都返回 n²，pinv 回退会物化完整目标 | auto 固定 `2k<n`；只对当前非近交 D_A 声称精确，不把 Hoeschele 增广子类精度当成同维动物逆 |
 | P1 | G | SNP 分块读取，但每块执行 `Z Z'`，总计算约 O(n²m)，最终仍需 O(n²) | 使用 BLAS 线程基准；为大 n 设计块输出、低秩或算子接口 |
 | P1 | 源感知 G⁻¹ | Cholesky 为 O(n³)；Woodbury 为 O(n²q+nq²+q³)，工作集含完整 n² 输出及 n×q、q×q 因子 | auto-v1 仅在 δ>0 且 2q<n 时选 Woodbury；等号用 Cholesky，仍须对完整输出做内存预检 |
 | P1 | D_G | 与 G 同阶；p/q `tile` 已改为广播与原位条件赋值 | 继续测量编码块与 GEMM 的峰值；BLAS 核不重写 |
+| P1 | 源感知 D_G⁻¹ | Cholesky 为 O(n³)；正 ridge Woodbury 为 O(n²q+nq²+q³)；零 ridge 只能严格 Cholesky | auto 固定“δ>0 且 `2q<n`”；零 ridge 秩不足明确失败，pinv 走通用接口 |
 | P2 | E | O(n²) 时间和额外 O(n²) 输出 | 明确是否允许受控的 out 参数；默认不得覆盖输入 G |
-| P0 | H/H_D | A22/G22 稠密求逆约 O(g³)，仍需 Delta、Proj、H12/H11 和完整 H；无用外层引用已及时释放 | 下游只需要 MME 时优先输出 H 逆校正块，不必总构造完整 H |
-| P0 | 完整逆 | Cholesky/伪逆和残差证书约 O(n³)；残差已按 512×512 块累计，但输入、因子、RHS 与输出仍为 n² | 设置规模警戒和内存预估；优先 solve/operator，不把完整逆作为默认流程 |
-| P2 | I/O | CSV 数值列直接解析；NPY 避免文本开销；NPZ 增加压缩与 JSON 元数据 | 大矩阵按实测选择 NPY/NPZ；CSV 仅用于小型检查和交换 |
+| P1 | H/H_D | A22/G22 稠密求逆约 O(g³)，仍需 Delta、Proj、H12/H11 和完整 H；无用外层引用已及时释放 | 下游需要 precision 时改用专用 H⁻¹/H_D⁻¹，不必构造原矩阵 |
+| P1 | 专用 H⁻¹/H_D⁻¹ | 已有 exact 分量时组装为 O(n²+g²)；缺失分量的严格 Cholesky 仍可达 O(n³)；完整输出为 n² | 优先复用专用 A/D_A/G/D_G 逆；后续增加独立稀疏 correction/因子化产物 |
+| P0 | 完整逆 | Cholesky/伪逆和残差证书约 O(n³)；严格 Cholesky 将 Fortran target 原位复用为 factor、将 identity RHS 覆盖复用为 inverse，并按条带重建残差，主要常驻量约为调用方输入 + work/factor + inverse 三个 n²（另有有界条带和库内部临时） | 设置规模警戒和内存预估；优先 solve/operator，不把完整逆作为默认流程 |
+| P2 | I/O | CSV 数值列直接解析；NPY 避免文本开销；NPZ 提供自包含数组与 JSON 元数据（当前使用 `np.savez`，不声称压缩）；源感知基因组产物额外顺序读取源文件一次生成 SHA-256 provenance | 大矩阵按实测选择 NPY/NPZ；CSV 仅用于小型检查和交换；后续可把语义摘要累计并入既有 PLINK 分块读取 |
 
-Woodbury 路径先形成 q×q 的 `Z.T @ Z + s*delta*I`，对它做 Cholesky，再经三角求解形成 n×n 校正项；主要阶段分别为 O(nq²)、O(q³)、O(nq²) 和 O(n²q)。它不先物化源 G，但输出本身仍有 n² 个 `float64`，理论最低存储为 `8*n*n` 字节；连同中心化因子和 Gram 因子，工作内存量级为 O(n²+nq+q²)。因此 auto-v1 的 `2q<n` 是稳定、可复现的算法选择政策，不应解释成所有硬件上的速度交叉保证。跨机器结论仍须冻结 BLAS/LAPACK、线程数、数据布局、I/O 边界和峰值内存口径后测量。
+G/D_G 的 Woodbury 路径分别先形成 q×q 的 `Z.T @ Z + s*delta*I` 或 `W.T @ W + s_D*delta*I`，对它做 Cholesky，再经三角求解形成 n×n 校正项；主要阶段为 O(nq²)、O(q³) 和 O(n²q)。它不先物化源 G/D_G，但输出本身仍有 n² 个 `float64`，理论最低存储为 `8*n*n` 字节；连同编码因子和 Gram 因子，工作内存量级为 O(n²+nq+q²)。因此 `2q<n` 只是稳定、可复现的算法选择政策，不是所有硬件上的速度交叉保证。
+
+同理，全同胞压缩将 D_A 的分解维度从 n 降到 k，`2k<n` 只是确定性选择政策而不是所有机器上的速度交叉点；canonical single-step 路径避免构造 H/H_D，但二者都必须展开完整 n×n 逆。任何“避开求逆”或“低维分解”的表述都不能误导为输出低于 O(n²)。跨机器结论仍须冻结 BLAS/LAPACK、线程数、数据布局、I/O 边界和峰值内存口径后测量；本项目继续调用 NumPy/SciPy 的 BLAS/LAPACK，不重写 GEMM、Cholesky、三角求解或 SVD。
+
+2026-09-09 的本地同口径验证使用 Windows 11、i5-12600KF、OpenBLAS 4 线程、n=2000 float64，并以 5 个独立进程交替比较完整 `invert_spd`（都包含校验和残差）。旧式复制路径与当前复用路径的中位时间为 0.3341 s / 0.3408 s，调用增量峰值 RSS 为 157.29 / 92.09 MiB，即峰值增量下降约 41.5%，时间基本持平。该记录只证明此环境中的内存副本收益，不构成跨机器加速声明。
 
 README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、正则化和计时边界不完全一致。修复口径前不能把历史加速倍数作为发布承诺。
 
@@ -205,22 +323,27 @@ README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、
 
 ### 6.1 本地确定性测试
 
-1. **A：** 基础个体、单亲未知、亲子、半同胞、全同胞、近交后代；重复 ID、环、个体 ID 为 `0` 必须有明确行为。
-2. **G/D_G：** 穷举或覆盖 0/1/2 的小型矩阵，手算 p、编码和分母；验证等位基因翻转、SNP/个体置换和不同 block size 不改变按 ID 对齐后的结果。
-3. **缺失/QC：** 随机缺失、整列缺失、整列单态、全数据单态、NaN/Inf、非法剂量；G 与 D_G 必须共享同一个保留位点清单。
-4. **G⁻¹：** 对相同 Z、s 和总 ridge，强制 Cholesky 与 Woodbury 分别和直接逆比较；覆盖 `2q<n`、`2q=n`、`2q>n`、零中心化列、`bending=0/lambda>0` 及总 ridge 为零时的明确拒绝，核对 auto-v1 方法和真实残差。
-5. **H：** 对随机 SPD A/G 直接比较
-   `inv(A^{-1}+embed(tau G^{-1}-omega A22^{-1}))`；覆盖 `tau=omega=1`、`tau=omega=0`、一般权重、ID 置换和部分基因型覆盖。
-6. **H_D：** 使用定义一致、尺度一致的 D_A/D_G 重复 H 的直接逆恒等式。
-7. **E：** 验证 Hadamard 定义、对称性、Schur 乘积下的半正定性及选定归一化；确认 ridge 不会非预期传播。
-8. **通用逆：** 良态/病态 SPD、奇异、非对称、非有限和不定矩阵；精确逆检查左右残差，伪逆检查四个 Moore–Penrose 条件。
-9. **CG/PCG：** 零 RHS、初始即收敛、最大迭代、breakdown、非 SPD 和递推残差漂移；最终必须重算真实残差并返回状态。
+1. **A/A⁻¹：** 基础个体、单亲未知、亲子、半同胞、全同胞、近交后代；把 Henderson 结果与同一 tabular A 的直接逆比较，并覆盖父母补全、任意输入行序、重复 ID、环和真实 ID `0`。
+2. **D_A/D_A⁻¹：** 手算非近交关系；比较 `full_sib`、Cholesky 与直接逆，覆盖无完整双亲类、单例类、重复全同胞、缺失亲本、`2k<n`、`2k=n`、`2k>n`、正 ridge 和显式 pinv 回退。
+3. **G/D_G：** 穷举或覆盖 0/1/2 的小型矩阵，手算 p、编码和分母；验证等位基因翻转、SNP/个体置换和不同 block size 不改变按 ID 对齐后的结果。
+4. **缺失/QC：** 随机缺失、整列缺失、整列单态、全数据单态、NaN/Inf、非法剂量；G 与 D_G 必须共享同一个保留位点清单。
+5. **G⁻¹：** 对相同 Z、s 和总 ridge，强制 Cholesky 与 Woodbury 分别和直接逆比较；覆盖 `2q<n`、`2q=n`、`2q>n`、零中心化列、`bending=0/lambda>0` 及总 ridge 为零时的明确拒绝，核对 auto-v1 方法和真实残差。
+6. **D_G⁻¹：** 对等价 CSV/PLINK 输入比较 Cholesky、Woodbury 和直接逆；覆盖零/正总 ridge、选择器 q=0、`2q<n`、`2q=n`、`2q>n`、显式零-ridge Woodbury 拒绝，以及零-ridge 满秩成功/秩不足失败。
+7. **H/H⁻¹：** 对随机 SPD A/G 比较完整 H 的直接逆与
+   `A^{-1}+embed(tau G^{-1}-omega A22^{-1})`；覆盖一般权重、ID 置换、部分基因型覆盖、预计算分量复用、A22 主子块语义、错源指纹、显式 trust、component pinv/ridge 拒绝和 CLI 输出。
+8. **H_D/H_D⁻¹：** 使用定义一致、尺度一致的 D_A/D_G 重复 canonical 直接逆恒等式、分量 provenance、ID 对齐和失败语义。
+9. **E：** 验证 Hadamard 定义、对称性、Schur 乘积下的半正定性及选定归一化；确认 ridge 不会非预期传播。
+10. **通用逆：** 良态/病态 SPD、奇异、非对称、非有限和不定矩阵；精确逆检查左右残差，伪逆检查四个 Moore–Penrose 条件。
+11. **输出契约：** 每个专用/通用逆均覆盖内存函数调用以及 CSV、NPY+IDs、NPZ 写出/重载；NPZ 核对请求后端、实际后端、边界原因、维度、来源 provenance，并拒绝语义损坏的专用诊断。
+12. **CG/PCG：** 零 RHS、初始即收敛、最大迭代、breakdown、非 SPD 和递推残差漂移；最终必须重算真实残差并返回状态。
+
+本轮最终自动化测试通过数以最终 CI 为准。文档中的测试清单是覆盖要求，不以预填数字替代 CI 证据。
 
 ### 6.2 跨软件小型黄金测试
 
-- 与固定版本 AGHmatrix 比较 A、非近交 D_A、VanRaden G、Vitezica D_G 和 Martini H。
+- 与固定版本 AGHmatrix 比较 A、非近交 D_A、VanRaden G、Vitezica D_G 和 Martini H，并逐项核对专用完整逆与参考矩阵的直接逆。
 - 比较前必须冻结同一输入个体、标记 QC、等位基因方向、频率来源、正则化、矩阵尺度和 ID 顺序。
-- 逐元素误差之外，还要比较 trace、平均对角/非对角、最小特征值、秩、条件数和对称误差。
+- 逐元素误差之外，还要比较 trace、平均对角/非对角、最小特征值、秩、条件数、对称误差和 inverse identity 残差；H/H_D 直接逆若不物化原矩阵，只报告分量证书，不冒充全局残差。
 - AGHmatrix 只作为兼容目标之一；与它一致不能替代对原始论文公式和性质的验证。
 
 ## 7. 分阶段维护路线
@@ -243,16 +366,16 @@ README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、
 
 - 已记录 ridge/bending 与 inverse 参数；raw matrix、尺度调谐、ridge、真正特征值 bending 和 inverse target 仍需进一步类型化分层。
 - 全缺失位点分母已修复；D_G 输入后端的 ridge 语义已统一。
-- H/H_D canonical 默认已满足选定公式；一般权重下的正定域与调谐策略仍待正式化。
-- 限定 D_A 的非近交适用范围，另行评估完整近交显性关系。
-- 严格 inverse 状态与残差证书已完成；源感知 G⁻¹ 已增加精确 Woodbury 与确定性 auto-v1 策略，CG/PCG 状态仍待重设计。
+- H/H_D canonical 默认已满足选定公式；专用 H⁻¹/H_D⁻¹ 已直接实现 block-precision 恒等式，并拒绝 component pinv/非零 inverse ridge；一般权重下的正定域与调谐策略仍待正式化。
+- 当前 D_A 的精确全同胞类压缩逆已落地，但仍须限定非近交适用范围，另行评估完整近交显性关系。
+- 严格 inverse 状态与残差证书已完成；源感知 G⁻¹/D_G⁻¹ 已增加精确 Woodbury 与确定性 auto 策略，Henderson A⁻¹ 已消除 O(n³) 分解；CG/PCG 状态仍待重设计。
 
 ### 阶段 3：性能路径与软件兼容
 
-- 增加稀疏 A 逆、H 逆校正块、matrix-free solve 和块输出。
-- G⁻¹ 的源感知 Cholesky/Woodbury 路径已经落地；完整稠密输出仍为 O(n²)，后续 matrix-free `solve_g` 或因子化产物不能与本轮完整逆接口混为一谈。
+- 增加稀疏/三元组 A⁻¹、独立 single-step 校正块、matrix-free solve、因子化产物和块输出；现有 Henderson 与 canonical 接口仍只交付完整稠密矩阵。
+- G⁻¹/D_G⁻¹ 的源感知 Cholesky/Woodbury 路径、D_A⁻¹ 的全同胞类压缩路径已经落地；完整稠密输出仍为 O(n²)，后续 matrix-free solve 或因子化产物不能与本轮完整逆接口混为一谈。
 - 实现 BLUPF90/HIBLUP/ASReml 所需的 ID 映射、索引基准、上下三角和稀疏三元组格式。
-- D_A 临时矩阵分块与 D_G 广播改造已完成；下一步用 profiling 选择块大小并测量 BLAS 线程调度，不重写 GEMM/LAPACK 核。
+- D_A 临时矩阵分块、D_G 广播、专用逆的降维分解均已完成；下一步用 profiling 选择块大小并测量 BLAS 线程调度，不重写 GEMM/LAPACK 核。
 - 保留 Python 参考 API；只有 profiling 证明 Python 控制流是热点时，才将系谱递推、编码或块调度迁到 Rust/PyO3。G/D_G 的核心 `Z @ Z.T` 已由 BLAS 执行，不能仅凭语言标签假定重写会更快。
 - 为拟新增的配子、单倍型、多倍体或其他矩阵分别撰写算法提案和黄金样例。
 
@@ -308,5 +431,7 @@ IF-REML 应在矩阵自身黄金测试通过之后使用，用于验证矩阵修
 - VanRaden PM. Efficient Methods to Compute Genomic Predictions. *Journal of Dairy Science* 91:4414-4423, 2008. DOI: <https://doi.org/10.3168/jds.2007-0980>
 - Vitezica ZG, Varona L, Legarra A. On the Additive and Dominant Variance and Covariance of Individuals Within the Genomic Selection Scope. *Genetics* 195:1223-1230, 2013. DOI: <https://doi.org/10.1534/genetics.113.155176>
 - Martini JWR et al. The effect of the H-inverse scaling factors tau and omega on the structure of H in the single-step procedure. *Genetics Selection Evolution* 50:16, 2018. DOI: <https://doi.org/10.1186/s12711-018-0386-x>
+- Henderson CR. A Simple Method for Computing the Inverse of a Numerator Relationship Matrix Used in Prediction of Breeding Values. *Biometrics* 32:69-83, 1976. DOI: <https://doi.org/10.2307/2529339>
 - Henderson CR. Best Linear Unbiased Prediction of Nonadditive Genetic Merits in Noninbred Populations. *Journal of Animal Science* 60:111-117, 1985. DOI: <https://doi.org/10.2527/jas1985.601111x>
+- Hoeschele I, VanRaden PM. Rapid inversion of dominance relationship matrices for noninbred populations by including sire by dam subclass effects. *Journal of Dairy Science* 74:557-569, 1991. DOI: <https://doi.org/10.3168/jds.S0022-0302(91)78203-9>
 - AGHmatrix current source and documentation: <https://github.com/prmunoz/AGHmatrix>

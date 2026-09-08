@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from numbers import Integral
-from typing import Any, Iterator
+from typing import Any, Iterator, MutableMapping
 
 import numpy as np
 import pandas as pd
 
 from ._logging import log
+from .provenance import (
+    GenomicFactorFingerprinter,
+    GenotypeSourceCapture,
+    capture_genotype_source,
+    verify_genotype_source_unchanged,
+)
 from .validation import normalize_ids, validate_relationship_matrix
 
 try:  # PLINK support is an optional package extra.
@@ -224,12 +230,18 @@ def _iter_centered_vanraden_blocks(
 
 
 def _build_g_from_prepared(
-    data: _VanRadenData, bending_val: float, block_size: int
+    data: _VanRadenData,
+    bending_val: float,
+    block_size: int,
+    *,
+    _factor_fingerprinter: GenomicFactorFingerprinter | None = None,
 ) -> np.ndarray:
     """Materialize a dense G from already validated VanRaden source data."""
 
     genomic = np.zeros((data.num_individuals, data.num_individuals), dtype=np.float64)
     for start, end, centered in _iter_centered_vanraden_blocks(data, block_size):
+        if _factor_fingerprinter is not None:
+            _factor_fingerprinter.update(centered)
         genomic += np.dot(centered, centered.T)
         if (start // block_size) % 5 == 0:
             log(f"G 矩阵构建进度: {end}/{data.num_snps} 个 SNP...")
@@ -256,19 +268,56 @@ def _encode_vitezica(marker_block: np.ndarray, frequencies: np.ndarray) -> np.nd
 
 
 def build_g_matrix_vanraden(
-    bed_file: str, bending_val: float = 0.01, block_size: int = 2048
+    bed_file: str,
+    bending_val: float = 0.01,
+    block_size: int = 2048,
+    *,
+    _source_provenance: MutableMapping[str, str] | None = None,
+    _source_capture: GenotypeSourceCapture | None = None,
 ) -> tuple[np.ndarray, list[str]]:
     """Build VanRaden Method 1 ``G`` from a PLINK binary prefix."""
 
     block_size = _require_positive_block_size(block_size)
     bending_val = _require_nonnegative_real(bending_val, "bending_val")
+    source_fingerprint, source_state = (
+        capture_genotype_source(bed_file)
+        if _source_capture is None
+        else _source_capture
+    )
     data = _prepare_vanraden_data(bed_file, block_size)
     log(f"开始构建 G 矩阵 (个体数: {data.num_individuals})...")
-    return _build_g_from_prepared(data, bending_val, block_size), data.ids
+    factor_fingerprinter = GenomicFactorFingerprinter(
+        "G",
+        data.ids,
+        data.scale,
+        data.num_effective_markers,
+    )
+    matrix = _build_g_from_prepared(
+        data,
+        bending_val,
+        block_size,
+        _factor_fingerprinter=factor_fingerprinter,
+    )
+    factor_fingerprint = factor_fingerprinter.finish()
+    verify_genotype_source_unchanged(
+        bed_file,
+        source_state,
+        source_fingerprint,
+    )
+    if _source_provenance is not None:
+        _source_provenance["source_factor_fingerprint"] = factor_fingerprint
+        if source_fingerprint is not None:
+            _source_provenance["source_data_fingerprint"] = source_fingerprint
+    return matrix, data.ids
 
 
 def build_d_matrix_vitezica(
-    bed_file: str, block_size: int = 2048, bending_val: float = 0.0
+    bed_file: str,
+    block_size: int = 2048,
+    bending_val: float = 0.0,
+    *,
+    _source_provenance: MutableMapping[str, str] | None = None,
+    _source_capture: GenotypeSourceCapture | None = None,
 ) -> tuple[np.ndarray, list[str]]:
     """Build the Vitezica genomic dominance matrix ``D_G``.
 
@@ -279,14 +328,37 @@ def build_d_matrix_vitezica(
 
     block_size = _require_positive_block_size(block_size)
     bending_val = _require_nonnegative_real(bending_val, "bending_val")
+    source_fingerprint, source_state = (
+        capture_genotype_source(bed_file)
+        if _source_capture is None
+        else _source_capture
+    )
     if bed_file.casefold().endswith(".csv"):
-        return _build_d_matrix_from_csv(bed_file, bending_val)
-    return _build_d_matrix_from_bed(bed_file, block_size, bending_val)
+        matrix, ids, factor_fingerprint = _build_d_matrix_from_csv(
+            bed_file,
+            bending_val,
+        )
+    else:
+        matrix, ids, factor_fingerprint = _build_d_matrix_from_bed(
+            bed_file,
+            block_size,
+            bending_val,
+        )
+    verify_genotype_source_unchanged(
+        bed_file,
+        source_state,
+        source_fingerprint,
+    )
+    if _source_provenance is not None:
+        _source_provenance["source_factor_fingerprint"] = factor_fingerprint
+        if source_fingerprint is not None:
+            _source_provenance["source_data_fingerprint"] = source_fingerprint
+    return matrix, ids
 
 
 def _build_d_matrix_from_csv(
     bed_file: str, bending_val: float
-) -> tuple[np.ndarray, list[str]]:
+) -> tuple[np.ndarray, list[str], str]:
     log("检测到 CSV 格式基因型，切换到 CSV 读取模式...")
     # Force only the ID column to text.  Numeric marker columns then avoid a
     # second full string representation, while the converter preserves IDs
@@ -313,18 +385,26 @@ def _build_d_matrix_from_csv(
     )
     _require_positive_scale(scale, "D_G")
 
-    markers = markers[:, observed_markers]
-    frequencies = frequencies[observed_markers]
+    informative_markers = observed_markers & (frequencies > 0.0) & (frequencies < 1.0)
+    markers = markers[:, informative_markers]
+    frequencies = frequencies[informative_markers]
     encoded = _encode_vitezica(markers, frequencies)
+    factor_fingerprinter = GenomicFactorFingerprinter(
+        "D_G",
+        ids,
+        float(scale),
+        encoded.shape[1],
+    )
+    factor_fingerprinter.update(encoded)
     dominance = np.dot(encoded, encoded.T) / scale
     if bending_val > 0:
         dominance.flat[:: num_individuals + 1] += bending_val
-    return dominance, ids
+    return dominance, ids, factor_fingerprinter.finish()
 
 
 def _build_d_matrix_from_bed(
     bed_file: str, block_size: int, bending_val: float
-) -> tuple[np.ndarray, list[str]]:
+) -> tuple[np.ndarray, list[str], str]:
 
     bed_reader = _require_bed_reader()(bed_file, count_A1=False)
     num_individuals = bed_reader.iid_count
@@ -339,17 +419,25 @@ def _build_d_matrix_from_bed(
     )
     log(f"D 矩阵缩放因子: {scale}")
     _require_positive_scale(scale, "D_G")
+    informative_markers = observed_markers & (frequencies > 0.0) & (frequencies < 1.0)
+    factor_fingerprinter = GenomicFactorFingerprinter(
+        "D_G",
+        ids,
+        float(scale),
+        int(np.count_nonzero(informative_markers)),
+    )
 
     dominance = np.zeros((num_individuals, num_individuals), dtype=np.float64)
     for start in range(0, num_snps, block_size):
         end = min(start + block_size, num_snps)
         marker_block = bed_reader[:, start:end].read(dtype=np.float64).val
-        active = observed_markers[start:end]
+        active = informative_markers[start:end]
         if not np.any(active):
             continue
         marker_block = marker_block[:, active]
         frequency_block = frequencies[start:end][active]
         encoded = _encode_vitezica(marker_block, frequency_block)
+        factor_fingerprinter.update(encoded)
         dominance += np.dot(encoded, encoded.T)
         if (start // block_size) % 5 == 0:
             log(f"D 矩阵构建进度: {end}/{num_snps} 个 SNP...")
@@ -357,7 +445,7 @@ def _build_d_matrix_from_bed(
     dominance /= scale
     if bending_val > 0:
         dominance.flat[:: num_individuals + 1] += bending_val
-    return dominance, ids
+    return dominance, ids, factor_fingerprinter.finish()
 
 
 def build_e_matrix_hadamard(G_matrix: np.ndarray) -> np.ndarray:

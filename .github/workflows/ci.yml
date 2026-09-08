@@ -36,39 +36,202 @@ jobs:
           smoke_dir="$(mktemp -d)"
           cd "$smoke_dir"
           python - <<'PY'
+          import os
           from pathlib import Path
+          from types import SimpleNamespace
 
           import build_all_matrices
           import hpmatrix
+          import hpmatrix.genomic as genomic_module
           import matrix_inverse
+          import numpy as np
           from hpmatrix import (
               RelationshipMatrix,
               build_a,
+              build_a_inverse,
               build_da,
+              build_da_inverse,
               build_dg,
+              build_dg_inverse,
               build_e,
               build_g,
               build_g_inverse,
               build_h,
+              build_h_inverse,
               build_hd,
+              build_hd_inverse,
               invert_matrix,
               load_relationship_matrix,
+              select_da_inverse_method,
+              select_dg_inverse_method,
               select_g_inverse_method,
           )
 
           for public_name in hpmatrix.__all__:
               getattr(hpmatrix, public_name)
 
+          class FakeBedBlock:
+              def __init__(self, values):
+                  self.values = values
+
+              def read(self, dtype):
+                  return SimpleNamespace(
+                      val=np.asarray(self.values, dtype=dtype).copy()
+                  )
+
+
+          class FakeBed:
+              datasets = {}
+
+              def __init__(self, path, count_A1=False):
+                  assert count_A1 is False
+                  markers, ids = self.datasets[os.fspath(path)]
+                  self.markers = np.asarray(markers, dtype=np.float64)
+                  self.iid_count, self.sid_count = self.markers.shape
+                  self.iid = np.column_stack(
+                      (
+                          np.repeat("family", self.iid_count),
+                          np.asarray(ids, dtype=str),
+                      )
+                  )
+
+              def __getitem__(self, key):
+                  rows, columns = key
+                  return FakeBedBlock(self.markers[rows, columns])
+
+
+          def assert_npz_round_trip(artifact, path, expected_kind, *, inverse=False):
+              restored = load_relationship_matrix(path)
+              assert isinstance(artifact, RelationshipMatrix)
+              assert restored.kind == expected_kind
+              assert restored.ids == artifact.ids
+              np.testing.assert_allclose(
+                  restored.matrix,
+                  artifact.matrix,
+                  rtol=0.0,
+                  atol=0.0,
+              )
+              if inverse:
+                  assert restored.diagnostics is not None
+              return restored
+
+
           pedigree_path = Path("pedigree.txt")
-          pedigree_path.write_text("1 0 0\n2 0 0\n3 1 2\n", encoding="utf-8")
-          artifact = build_a(pedigree_path, output_path="A.npz")
-          restored = load_relationship_matrix("A.npz")
-          inverse = invert_matrix(restored, output_path="A_inverse.npz")
-          assert isinstance(artifact, RelationshipMatrix)
-          assert restored.kind == "A"
-          assert inverse.kind == "A_inverse"
-          assert inverse.diagnostics is not None
-          assert callable(build_g_inverse)
+          pedigree_path.write_text(
+              "1 0 0\n2 0 0\n3 1 2\n4 1 2\n",
+              encoding="utf-8",
+          )
+
+          # The wheel smoke does not install the optional PLINK reader.  This
+          # in-memory reader exercises the installed G/G-inverse code paths,
+          # while the dummy trio also exercises deterministic source provenance.
+          bfile_prefix = Path("genotypes")
+          for suffix in (".bed", ".bim", ".fam"):
+              Path(f"{bfile_prefix}{suffix}").write_bytes(
+                  f"wheel-smoke{suffix}".encode()
+              )
+          FakeBed.datasets[os.fspath(bfile_prefix)] = (
+              np.array(
+                  [
+                      [0.0, 2.0, 1.0],
+                      [2.0, 0.0, 1.0],
+                  ],
+                  dtype=np.float64,
+              ),
+              ["3", "4"],
+          )
+          genomic_module.Bed = FakeBed
+
+          genotype_path = Path("genotypes.csv")
+          genotype_path.write_text(
+              "ID,m1,m2,m3\n3,0,2,1\n4,2,0,1\n",
+              encoding="utf-8",
+          )
+
+          additive = build_a(pedigree_path, output_path="A.npz")
+          dominance = build_da(pedigree_path, output_path="DA.npz")
+          genomic = build_g(
+              bfile_prefix,
+              bending_val=0.1,
+              output_path="G.npz",
+          )
+          genomic_dominance = build_dg(
+              genotype_path,
+              bending_val=0.1,
+              output_path="DG.npz",
+          )
+          epistatic = build_e(genomic, output_path="E.npz")
+          single_step = build_h(additive, genomic, output_path="H.npz")
+          dominance_single_step = build_hd(
+              dominance,
+              genomic_dominance,
+              output_path="HD.npz",
+          )
+
+          original_artifacts = (
+              (additive, "A.npz", "A"),
+              (dominance, "DA.npz", "D_A"),
+              (genomic, "G.npz", "G"),
+              (genomic_dominance, "DG.npz", "D_G"),
+              (epistatic, "E.npz", "E"),
+              (single_step, "H.npz", "H"),
+              (dominance_single_step, "HD.npz", "H_D"),
+          )
+          for artifact, path, kind in original_artifacts:
+              assert_npz_round_trip(artifact, path, kind)
+
+          direct_a_inverse = build_a_inverse(
+              pedigree_path,
+              output_path="A_direct_inverse.npz",
+          )
+          direct_da_inverse = build_da_inverse(
+              pedigree_path,
+              output_path="DA_direct_inverse.npz",
+          )
+          direct_g_inverse = build_g_inverse(
+              bfile_prefix,
+              bending_val=0.1,
+              output_path="G_direct_inverse.npz",
+          )
+          direct_dg_inverse = build_dg_inverse(
+              genotype_path,
+              bending_val=0.1,
+              output_path="DG_direct_inverse.npz",
+          )
+          direct_h_inverse = build_h_inverse(
+              additive,
+              genomic,
+              additive_inverse=direct_a_inverse,
+              genomic_inverse=direct_g_inverse,
+              output_path="H_direct_inverse.npz",
+          )
+          direct_hd_inverse = build_hd_inverse(
+              dominance,
+              genomic_dominance,
+              pedigree_inverse=direct_da_inverse,
+              genomic_inverse=direct_dg_inverse,
+              output_path="HD_direct_inverse.npz",
+          )
+
+          inverse_artifacts = (
+              (direct_a_inverse, "A_direct_inverse.npz", "A_inverse"),
+              (direct_da_inverse, "DA_direct_inverse.npz", "D_A_inverse"),
+              (direct_g_inverse, "G_direct_inverse.npz", "G_inverse"),
+              (direct_dg_inverse, "DG_direct_inverse.npz", "D_G_inverse"),
+              (direct_h_inverse, "H_direct_inverse.npz", "H_inverse"),
+              (direct_hd_inverse, "HD_direct_inverse.npz", "H_D_inverse"),
+          )
+          for artifact, path, kind in inverse_artifacts:
+              assert_npz_round_trip(artifact, path, kind, inverse=True)
+
+          restored_a = assert_npz_round_trip(additive, "A.npz", "A")
+          inverse = invert_matrix(restored_a, output_path="A_inverse.npz")
+          assert_npz_round_trip(inverse, "A_inverse.npz", "A_inverse", inverse=True)
+
+          assert select_da_inverse_method(1001, 500).selected_method == "full_sib"
+          assert select_da_inverse_method(1000, 500).selected_method == "cholesky"
+          assert select_dg_inverse_method(1001, 500, 0.01).selected_method == "woodbury"
+          assert select_dg_inverse_method(1000, 500, 0.01).selected_method == "cholesky"
           assert select_g_inverse_method(1001, 500, 0.01).selected_method == "woodbury"
           assert select_g_inverse_method(1000, 500, 0.01).selected_method == "cholesky"
           PY

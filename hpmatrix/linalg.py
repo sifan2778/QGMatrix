@@ -17,6 +17,7 @@ import scipy.linalg
 FallbackStrategy = Literal["raise", "pinv"]
 InverseMethod = Literal["cholesky", "woodbury", "pinv"]
 _VALIDATION_BLOCK_SIZE = 512
+DEFAULT_MAX_INVERSE_RESIDUAL = 1e-8
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class InverseResult:
 
 __all__ = [
     "InverseResult",
+    "DEFAULT_MAX_INVERSE_RESIDUAL",
     "invert_spd",
     "safe_inv_spd",
     "cg_solve",
@@ -52,7 +54,62 @@ __all__ = [
     "relative_residual",
     "solution_error",
     "run_self_check",
+    "require_inverse_quality",
 ]
+
+
+def _validated_max_inverse_residual(value: float) -> float:
+    """Return a finite positive identity-residual quality threshold."""
+
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError("max_residual must be a finite positive real number")
+    try:
+        tolerance = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TypeError("max_residual must be a finite positive real number") from exc
+    if not np.isfinite(tolerance) or tolerance <= 0.0:
+        raise ValueError("max_residual must be finite and greater than zero")
+    return tolerance
+
+
+def require_inverse_quality(
+    diagnostics: InverseResult,
+    dimension: int,
+    max_residual: float = DEFAULT_MAX_INVERSE_RESIDUAL,
+    *,
+    matrix_name: str = "matrix",
+) -> float:
+    """Reject an unreliable exact inverse using measured identity residuals.
+
+    The threshold is applied both to the maximum elementwise identity residual
+    and to the Frobenius residual normalized by ``sqrt(n)``.  The validated
+    threshold is returned so callers can record it in artifact metadata.
+    """
+
+    tolerance = _validated_max_inverse_residual(max_residual)
+    if isinstance(dimension, (bool, np.bool_)) or not isinstance(
+        dimension,
+        (int, np.integer),
+    ):
+        raise TypeError("dimension must be a positive integer")
+    normalized_dimension = int(dimension)
+    if normalized_dimension <= 0:
+        raise ValueError("dimension must be a positive integer")
+    normalized_frobenius = diagnostics.residual_frobenius / np.sqrt(
+        normalized_dimension
+    )
+    if diagnostics.residual_max <= tolerance and normalized_frobenius <= tolerance:
+        return tolerance
+    raise np.linalg.LinAlgError(
+        f"{matrix_name} inverse failed the residual quality gate: "
+        f"residual_max={diagnostics.residual_max:.6e}, "
+        f"residual_frobenius/sqrt(n)={normalized_frobenius:.6e}, "
+        f"max_residual={tolerance:.6e}. Improve source conditioning or add "
+        "appropriate regularization; relax max_residual only after reviewing "
+        "numerical diagnostics. Single-precision source matrices commonly need "
+        "a reviewed threshold around 1e-6; the strict default is not relaxed "
+        "automatically."
+    )
 
 
 # Dense Cholesky/pseudo-inverse kernels.  Current guarantees are exercised by
@@ -112,7 +169,10 @@ def _matrix_work_copy(array: np.ndarray) -> np.ndarray:
     try:
         # Own one output buffer so tolerance-level symmetrization and diagonal
         # regularization never mutate the caller's matrix.
-        return np.array(array, dtype=dtype, copy=True)
+        # LAPACK factors column-major arrays in place.  Owning a Fortran-order
+        # buffer lets the strict Cholesky path reuse this allocation as its
+        # factor instead of retaining a second n-by-n copy.
+        return np.array(array, dtype=dtype, copy=True, order="F")
     except (TypeError, ValueError) as exc:
         raise TypeError("mat must contain real numeric values") from exc
 
@@ -206,18 +266,31 @@ def _factor_or_pinv(
     fallback: FallbackStrategy,
     *,
     report_rank: bool = False,
+    overwrite_target: bool = False,
 ) -> tuple[np.ndarray, Literal["cholesky", "pinv"], int | None]:
     """Compute an inverse, optionally retaining rank from the same factorization."""
+    if overwrite_target and fallback != "raise":
+        raise ValueError(
+            "overwrite_target requires fallback='raise'; a failed in-place "
+            "factorization cannot be reused for pinv"
+        )
     rank: int | None = target.shape[0] if report_rank else None
     try:
         factor, lower = scipy.linalg.cho_factor(
             target,
             lower=True,
+            overwrite_a=overwrite_target,
             check_finite=False,
         )
+        # LAPACK consumes column-major right-hand sides most efficiently.  The
+        # identity is disposable, so let ``cho_solve`` overwrite it and reuse
+        # that n-by-n allocation as the returned inverse instead of retaining
+        # a second dense work array.
+        identity = np.eye(target.shape[0], dtype=np.float64, order="F")
         inverse = scipy.linalg.cho_solve(
             (factor, lower),
-            np.eye(target.shape[0], dtype=np.float64),
+            identity,
+            overwrite_b=True,
             check_finite=False,
         )
         method: Literal["cholesky", "pinv"] = "cholesky"
@@ -227,18 +300,28 @@ def _factor_or_pinv(
                 "Cholesky factorization failed; the regularized matrix is not SPD. "
                 "Use fallback='pinv' only when a pseudo-inverse is intended."
             ) from exc
-        if report_rank:
-            # SciPy exposes the numerical rank from the same decomposition
-            # used for pinv, avoiding a second O(n^3) matrix_rank SVD.
-            inverse, rank = scipy.linalg.pinv(
-                target.astype(np.float64, copy=False),
-                return_rank=True,
-                check_finite=False,
-            )
-        else:
-            inverse = np.linalg.pinv(target.astype(np.float64, copy=False))
+        inverse, rank = _pseudo_inverse(target, report_rank=report_rank)
         method = "pinv"
     return inverse, method, rank
+
+
+def _pseudo_inverse(
+    target: np.ndarray,
+    *,
+    report_rank: bool,
+) -> tuple[np.ndarray, int | None]:
+    """Compute one promoted pseudo-inverse and optionally reuse its SVD rank."""
+
+    if report_rank:
+        # SciPy exposes the numerical rank from the same decomposition used for
+        # pinv, avoiding a second O(n^3) matrix_rank SVD.
+        inverse, rank = scipy.linalg.pinv(
+            target.astype(np.float64, copy=False),
+            return_rank=True,
+            check_finite=False,
+        )
+        return inverse, rank
+    return np.linalg.pinv(target.astype(np.float64, copy=False)), None
 
 
 def _matrix_is_finite_blockwise(matrix: np.ndarray) -> bool:
@@ -300,6 +383,74 @@ def _inverse_residuals(
     return float(np.sqrt(squared_frobenius)), residual_max
 
 
+def _inverse_residuals_from_input(
+    source: np.ndarray,
+    inverse: np.ndarray,
+    regularization: float,
+    target_dtype: np.dtype,
+) -> tuple[float, float]:
+    """Measure the solved target after its work buffer became a factor.
+
+    The strict Cholesky path overwrites its owned work matrix to reduce peak
+    memory.  Reconstructing one bounded row stripe from the untouched caller
+    input preserves diagnostics for the tolerance-symmetrized, regularized
+    target without retaining another dense n-by-n array.
+    """
+
+    if not _matrix_is_finite_blockwise(inverse):
+        raise FloatingPointError("inverse contains non-finite values")
+
+    size = source.shape[0]
+    squared_frobenius = 0.0
+    residual_max = 0.0
+    for row_start in range(0, size, _VALIDATION_BLOCK_SIZE):
+        row_stop = min(row_start + _VALIDATION_BLOCK_SIZE, size)
+        source_rows = np.asarray(
+            source[row_start:row_stop, :],
+            dtype=target_dtype,
+        )
+        source_columns = np.asarray(
+            source[:, row_start:row_stop].T,
+            dtype=target_dtype,
+        )
+        target_rows = source_rows * 0.5 + source_columns * 0.5
+        del source_rows, source_columns
+        if regularization > 0:
+            local_diagonal = np.arange(row_stop - row_start)
+            global_diagonal = np.arange(row_start, row_stop)
+            target_rows[local_diagonal, global_diagonal] += regularization
+
+        for col_start in range(0, size, _VALIDATION_BLOCK_SIZE):
+            col_stop = min(col_start + _VALIDATION_BLOCK_SIZE, size)
+            with np.errstate(over="ignore", invalid="ignore"):
+                residual_block = target_rows @ inverse[:, col_start:col_stop]
+            diagonal_start = max(row_start, col_start)
+            diagonal_stop = min(row_stop, col_stop)
+            if diagonal_start < diagonal_stop:
+                diagonal = np.arange(diagonal_start, diagonal_stop)
+                residual_block[
+                    diagonal - row_start,
+                    diagonal - col_start,
+                ] -= 1.0
+            if not np.all(np.isfinite(residual_block)):
+                raise FloatingPointError(
+                    "inverse residual computation produced non-finite values"
+                )
+            squared_frobenius += float(
+                np.sum(residual_block * residual_block, dtype=np.float64)
+            )
+            residual_max = max(
+                residual_max,
+                float(np.max(np.abs(residual_block), initial=0.0)),
+            )
+        del target_rows
+    if not np.isfinite(squared_frobenius):
+        raise FloatingPointError(
+            "inverse residual computation produced non-finite values"
+        )
+    return float(np.sqrt(squared_frobenius)), residual_max
+
+
 def invert_spd(
     mat: np.ndarray,
     lambda_reg: float = 0.0,
@@ -328,14 +479,47 @@ def invert_spd(
     if fallback not in ("raise", "pinv"):
         raise ValueError("fallback must be either 'raise' or 'pinv'")
 
+    source = np.asarray(mat)
     target, regularization = _validated_symmetric_matrix(
         mat,
         lambda_reg=lambda_reg,
         symmetry_tol=symmetry_tol,
     )
-    inverse, method, rank = _factor_or_pinv(target, fallback, report_rank=True)
+    target_dtype = target.dtype
+    try:
+        # Optimistically reuse the work buffer even when pinv fallback is
+        # permitted.  SPD inputs are the common case and should not retain a
+        # separate factor solely because a fallback policy was requested.
+        inverse, method, rank = _factor_or_pinv(
+            target,
+            "raise",
+            report_rank=True,
+            overwrite_target=True,
+        )
+    except np.linalg.LinAlgError:
+        if fallback == "raise":
+            raise
+        # A failed in-place POTRF may have partially overwritten ``target``.
+        # Rebuild the exact validated target from the untouched caller input
+        # before applying the explicitly requested Moore-Penrose fallback.
+        del target
+        target, regularization = _validated_symmetric_matrix(
+            source,
+            lambda_reg=lambda_reg,
+            symmetry_tol=symmetry_tol,
+        )
+        inverse, rank = _pseudo_inverse(target, report_rank=True)
+        method = "pinv"
     assert rank is not None
-    residual_frobenius, residual_max = _inverse_residuals(target, inverse)
+    if method == "cholesky":
+        residual_frobenius, residual_max = _inverse_residuals_from_input(
+            source,
+            inverse,
+            regularization,
+            target_dtype,
+        )
+    else:
+        residual_frobenius, residual_max = _inverse_residuals(target, inverse)
     return InverseResult(
         inverse=inverse,
         method=method,
@@ -372,12 +556,26 @@ def safe_inv_spd(mat: np.ndarray, lambda_reg: float = 1e-4) -> np.ndarray:
     call :func:`invert_spd` so the chosen method and diagnostics are visible.
     Invalid, non-finite, or non-symmetric inputs are rejected before solving.
     """
+    source = np.asarray(mat)
     target, _ = _validated_symmetric_matrix(
         mat,
         lambda_reg=lambda_reg,
         symmetry_tol=1e-10,
     )
-    inverse, _, _ = _factor_or_pinv(target, fallback="pinv")
+    try:
+        inverse, _, _ = _factor_or_pinv(
+            target,
+            fallback="raise",
+            overwrite_target=True,
+        )
+    except np.linalg.LinAlgError:
+        del target
+        target, _ = _validated_symmetric_matrix(
+            source,
+            lambda_reg=lambda_reg,
+            symmetry_tol=1e-10,
+        )
+        inverse, _ = _pseudo_inverse(target, report_rank=False)
     if not _matrix_is_finite_blockwise(inverse):
         raise FloatingPointError("inverse contains non-finite values")
     return inverse

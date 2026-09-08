@@ -1,10 +1,13 @@
 import inspect
+import sys
 
 import pytest
 
 import build_all_matrices as legacy
 import hpmatrix
 import hpmatrix.cli as package_cli
+from hpmatrix.io import load_matrix_metadata
+from hpmatrix.provenance import VERIFIED_PROVENANCE_STATUS
 
 _REQUIRED = "<required>"
 
@@ -39,11 +42,15 @@ _EXPECTED_SIGNATURES = {
         ("bed_file", _POSITIONAL, _REQUIRED),
         ("bending_val", _POSITIONAL, 0.01),
         ("block_size", _POSITIONAL, 2048),
+        ("_source_provenance", _KEYWORD_ONLY, None),
+        ("_source_capture", _KEYWORD_ONLY, None),
     ),
     "build_d_matrix_vitezica": (
         ("bed_file", _POSITIONAL, _REQUIRED),
         ("block_size", _POSITIONAL, 2048),
         ("bending_val", _POSITIONAL, 0.0),
+        ("_source_provenance", _KEYWORD_ONLY, None),
+        ("_source_capture", _KEYWORD_ONLY, None),
     ),
     "build_e_matrix_hadamard": (("G_matrix", _POSITIONAL, _REQUIRED),),
     "HMatrixBuilder": (
@@ -129,3 +136,27 @@ def test_hmatrix_compute_signature_exposes_the_canonical_default():
         ("lambda_reg", _POSITIONAL, 0.0),
     )
     assert _signature_contract(hpmatrix.HMatrixBuilder.compute) == expected
+
+
+def test_legacy_cli_keeps_package_verified_npz_writer(monkeypatch, tmp_path):
+    pedigree_path = tmp_path / "pedigree.txt"
+    output_path = tmp_path / "A.npz"
+    pedigree_path.write_text("1 0 0\n2 0 0\n3 1 2\n", encoding="utf-8")
+    monkeypatch.setitem(legacy.CONFIG, "enabled", False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_all_matrices.py",
+            "build_A",
+            "--pedigree",
+            str(pedigree_path),
+            "--out",
+            str(output_path),
+        ],
+    )
+
+    legacy.main()
+
+    metadata = load_matrix_metadata(str(output_path))
+    assert metadata["provenance_status"] == VERIFIED_PROVENANCE_STATUS

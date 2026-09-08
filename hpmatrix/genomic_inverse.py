@@ -23,7 +23,19 @@ from .genomic import (
     _require_positive_block_size,
     _VanRadenData,
 )
-from .linalg import InverseResult, invert_spd
+from .linalg import (
+    DEFAULT_MAX_INVERSE_RESIDUAL,
+    InverseResult,
+    _validated_max_inverse_residual,
+    invert_spd,
+    require_inverse_quality,
+)
+from .provenance import (
+    GenomicFactorFingerprinter,
+    GenotypeSourceCapture,
+    capture_genotype_source,
+    verify_genotype_source_unchanged,
+)
 from .validation import validate_relationship_matrix
 
 GInverseRequest = Literal["auto", "cholesky", "woodbury"]
@@ -63,6 +75,9 @@ class GenomicInverseResult:
     bending_val: float
     lambda_reg: float
     total_ridge: float
+    source_data_fingerprint: str | None
+    source_factor_fingerprint: str
+    max_residual: float
 
 
 def _require_count(value: int, name: str, *, positive: bool) -> int:
@@ -146,7 +161,11 @@ def select_g_inverse_method(
     )
 
 
-def _centered_transpose(data: _VanRadenData, block_size: int) -> np.ndarray:
+def _centered_transpose(
+    data: _VanRadenData,
+    block_size: int,
+    factor_fingerprinter: GenomicFactorFingerprinter,
+) -> np.ndarray:
     """Materialize only non-zero centered marker columns as ``Z.T``."""
 
     centered_transpose = np.empty(
@@ -156,6 +175,7 @@ def _centered_transpose(data: _VanRadenData, block_size: int) -> np.ndarray:
     )
     cursor = 0
     for _, _, centered in _iter_centered_vanraden_blocks(data, block_size):
+        factor_fingerprinter.update(centered)
         block_markers = centered.shape[1]
         centered_transpose[cursor : cursor + block_markers] = centered.T
         cursor += block_markers
@@ -209,10 +229,15 @@ def _woodbury_inverse(
     data: _VanRadenData,
     block_size: int,
     total_ridge: float,
+    factor_fingerprinter: GenomicFactorFingerprinter,
 ) -> tuple[np.ndarray, float, float]:
     """Construct the full exact inverse without materializing the source G."""
 
-    centered_transpose = _centered_transpose(data, block_size)
+    centered_transpose = _centered_transpose(
+        data,
+        block_size,
+        factor_fingerprinter,
+    )
     if data.num_effective_markers == 0:
         inverse = np.zeros(
             (data.num_individuals, data.num_individuals), dtype=np.float64
@@ -254,17 +279,31 @@ def build_g_inverse_vanraden(
     *,
     inverse_method: GInverseRequest = "auto",
     lambda_reg: float = 0.0,
+    max_residual: float = DEFAULT_MAX_INVERSE_RESIDUAL,
+    _source_capture: GenotypeSourceCapture | None = None,
 ) -> GenomicInverseResult:
     """Build an exact dense inverse of a regularized VanRaden G matrix."""
 
     normalized_block_size = _require_positive_block_size(block_size)
     requested = _require_inverse_method(inverse_method)
     total_ridge = _total_ridge(bending_val, lambda_reg)
+    residual_tolerance = _validated_max_inverse_residual(max_residual)
     if total_ridge == 0:
         raise ValueError(
             "精确 G 逆要求 bending_val + lambda_reg > 0；样本中心化的原始 G 必然奇异。"
         )
+    source_fingerprint, source_state = (
+        capture_genotype_source(bed_file)
+        if _source_capture is None
+        else _source_capture
+    )
     data = _prepare_vanraden_data(bed_file, normalized_block_size)
+    factor_fingerprinter = GenomicFactorFingerprinter(
+        "G",
+        data.ids,
+        data.scale,
+        data.num_effective_markers,
+    )
     selection = select_g_inverse_method(
         data.num_individuals,
         data.num_effective_markers,
@@ -277,6 +316,7 @@ def build_g_inverse_vanraden(
             data,
             _require_nonnegative_real(bending_val, "bending_val"),
             normalized_block_size,
+            _factor_fingerprinter=factor_fingerprinter,
         )
         diagnostics = invert_spd(genomic, lambda_reg=lambda_reg)
         inverse = diagnostics.inverse
@@ -285,6 +325,7 @@ def build_g_inverse_vanraden(
             data,
             normalized_block_size,
             total_ridge,
+            factor_fingerprinter,
         )
         diagnostics = InverseResult(
             inverse=inverse,
@@ -296,11 +337,23 @@ def build_g_inverse_vanraden(
             residual_frobenius=residual_frobenius,
             residual_max=residual_max,
         )
+    source_factor_fingerprint = factor_fingerprinter.finish()
+    residual_tolerance = require_inverse_quality(
+        diagnostics,
+        data.num_individuals,
+        residual_tolerance,
+        matrix_name="G",
+    )
 
     inverse, ids = validate_relationship_matrix(
         inverse,
         data.ids,
         matrix_name="G_inverse",
+    )
+    verify_genotype_source_unchanged(
+        bed_file,
+        source_state,
+        source_fingerprint,
     )
     return GenomicInverseResult(
         inverse=inverse,
@@ -315,12 +368,16 @@ def build_g_inverse_vanraden(
         bending_val=_require_nonnegative_real(bending_val, "bending_val"),
         lambda_reg=_require_nonnegative_real(lambda_reg, "lambda_reg"),
         total_ridge=total_ridge,
+        source_data_fingerprint=source_fingerprint,
+        source_factor_fingerprint=source_factor_fingerprint,
+        max_residual=residual_tolerance,
     )
 
 
 __all__ = [
     "AUTO_G_INVERSE_POLICY",
     "AUTO_WOODBURY_MIN_INDIVIDUAL_TO_MARKER_RATIO",
+    "DEFAULT_MAX_INVERSE_RESIDUAL",
     "GInverseSelection",
     "GenomicInverseResult",
     "build_g_inverse_vanraden",

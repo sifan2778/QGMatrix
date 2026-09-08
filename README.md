@@ -1,10 +1,10 @@
 # HPmatrix：关系矩阵构建与线性系统求解
 
-HPmatrix 将系谱与基因型关系矩阵的构建、可审计的稠密矩阵求逆、CG/PCG 线性系统求解整合为 Python 包、脚本与函数接口。本 README 用于团队交接，说明当前实现的架构、数据约定、运行方法和验证边界。
+HPmatrix 将系谱与基因型关系矩阵的构建、可审计的专用/通用稠密矩阵求逆、CG/PCG 线性系统求解整合为 Python 包、脚本与函数接口。本 README 用于团队交接，说明当前实现的架构、数据约定、运行方法和验证边界。
 
-**维护者：陈思凡 · 文档更新：2026-09-08**
+**维护者：陈思凡 · 文档更新：2026-09-09**
 
-> 当前交接状态：可安装的研究预览版。模块拆分、七类矩阵的统一 Python API、三种输出格式、完整逆矩阵导出、G⁻¹ 的源感知 Cholesky/Woodbury 后端、输入契约和 canonical H/H_D 默认值已经落地；跨软件黄金数据、近交 D_A、稀疏逆、专用软件适配、求解器状态和正式性能基准仍待完成，详见第 9 节。
+> 当前交接状态：可安装的研究预览版。模块拆分、七类矩阵的统一 Python API、三种输出格式、完整逆矩阵导出，以及 A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 的专用稠密入口已经落地；跨软件黄金数据、近交 D_A、稀疏/因子化输出、专用软件适配、求解器状态和正式性能基准仍待完成，详见第 9 节。
 
 ## 1. 功能与适用范围
 
@@ -17,7 +17,11 @@ HPmatrix 将系谱与基因型关系矩阵的构建、可审计的稠密矩阵�
 | E：加性 × 加性上位性关系矩阵 | G | Hadamard 积，即逐元素 `G * G` | 与 G 相同 |
 | H：单步加性关系矩阵 | A、G 及各自 ID | Martini 分块构建 | 与 A 相同 |
 | H_D：单步显性关系矩阵 | D_A、D_G 及各自 ID | 复用 H 的分块构建器 | 与 D_A 相同 |
+| A 的完整逆 | 三列系谱 | Henderson 直接构造；完整稠密产物总体 O(n_ped²) | n_ped × n_ped |
+| D_A 的完整逆 | 三列系谱 | 当前非近交目标；auto 在 `2k<n` 时用精确全同胞类压缩，否则 Cholesky | n_ped × n_ped |
 | G 的完整逆 | PLINK BED/BIM/FAM | 从同一中心化基因型因子自适应选择 Cholesky 或精确 Woodbury | n_geno × n_geno |
+| D_G 的完整逆 | PLINK 或基因型 CSV | 正总 ridge 且 `2q<n` 时 auto 选精确 Woodbury；零 ridge 用严格 Cholesky | n_geno × n_geno |
+| H / H_D 的完整逆 | 带 ID 的分量矩阵及可选分量逆 | canonical block-precision 恒等式，直接组装而不先构造 H/H_D | 与系谱分量相同 |
 | 完整逆矩阵 | 数值矩阵 K | 严格 Cholesky；可显式选择伪逆并返回方法、秩和残差 | 与 K 相同 |
 | CG / PCG | `matvec(v)`、右端项 b | 共轭梯度 / 预条件共轭梯度 | 解向量 x |
 
@@ -25,9 +29,9 @@ HPmatrix 将系谱与基因型关系矩阵的构建、可审计的稠密矩阵�
 
 **CG/PCG 解决的是 `Kx = b`，不直接构建完整 `K⁻¹`。** 只需要预测或求解线性系统时，优先考虑求解向量；只有下游明确需要完整逆矩阵时才导出它。
 
-当前矩阵构建和直接求逆采用 CPU NumPy/SciPy 稠密运算，没有实现 GPU 后端。PLINK 后端的 G/D_G 会分块读取 SNP，但最终仍在内存中保存完整 n×n 矩阵。专用 `build_g_inverse` 可以在 Woodbury 路径中不先物化 G，但它仍输出完整稠密 G⁻¹，因此不能消除 O(n²) 的输出空间和写盘成本。
+当前矩阵构建和直接求逆采用 CPU NumPy/SciPy 稠密运算，没有实现 GPU 后端。PLINK 后端的 G/D_G 会分块读取 SNP，但最终仍在内存中保存完整 n×n 矩阵。专用逆可以避免某些 n×n 分解或避免先物化 H/H_D，但所有公开逆产物仍是完整稠密 n×n 数组，因此不能消除 O(n²) 的返回空间和写盘成本。底层矩阵乘法、Cholesky、三角求解和 SVD 继续调用 NumPy/SciPy 所链接的 BLAS/LAPACK，本项目没有重写这些成熟数值内核。
 
-七类原矩阵 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及各自的完整逆均可在内存中调用，并可输出 CSV、NPY+IDs 或 NPZ。流水线负责批量构建七类原矩阵；完整逆通过对象方法、`invert_matrix` 或 CLI `invert` 按需生成，G⁻¹ 还可从 PLINK 源通过 `build_g_inverse` / CLI `build_G_inverse` 直接生成。
+七类原矩阵 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及各自的完整逆均可在内存中调用，并可输出 CSV、NPY+IDs 或 NPZ。流水线负责批量构建七类原矩阵；任意已物化矩阵可通过对象方法、`invert_matrix` 或 CLI `invert` 求逆。A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 另有保留其来源结构的专用函数和 CLI，E⁻¹ 继续使用通用入口。
 
 ## 2. 代码架构
 
@@ -37,23 +41,37 @@ flowchart TD
     LOAD --> SORT[renumber_pedigree: 补全父母与拓扑排序]
     SORT --> A[A 矩阵]
     SORT --> DA[D_A 矩阵]
+    SORT --> AINV[build_a_inverse: Henderson]
+    SORT --> DAINV[build_da_inverse: full-sib / Cholesky]
     BED[PLINK BED/BIM/FAM] --> FREQ[分块读取与等位基因频率]
     FREQ --> G[G 矩阵]
     FREQ --> GINV[build_g_inverse: Cholesky / Woodbury]
     FREQ --> DG[D_G 矩阵]
+    CSV[基因型 CSV] --> DG
+    FREQ --> DGINV[build_dg_inverse: Cholesky / Woodbury]
+    CSV --> DGINV
     G --> E[E = G 逐元素平方]
     A --> H[HMatrixBuilder: ID 对齐与分块计算]
     G --> H
     DA --> HD[build_hd_matrix: 复用 HMatrixBuilder]
     DG --> HD
+    A --> HINV[build_h_inverse: canonical block precision]
+    G --> HINV
+    DA --> HDINV[build_hd_inverse: canonical block precision]
+    DG --> HDINV
     A --> SAVE[RelationshipMatrix / save_matrix]
+    AINV --> SAVE
     DA --> SAVE
+    DAINV --> SAVE
     G --> SAVE
     GINV --> SAVE
     DG --> SAVE
+    DGINV --> SAVE
     E --> SAVE
     H --> SAVE
+    HINV --> SAVE
     HD --> SAVE
+    HDINV --> SAVE
     SAVE --> INV[invert_matrix / CLI invert: 完整逆]
     SAVE --> SOLVE[linalg: CG / PCG]
 ```
@@ -66,12 +84,18 @@ flowchart TD
 HPmatrix/
 ├── hpmatrix/
 │   ├── pedigree.py               # 系谱读取、排序、A、D_A
+│   ├── additive_inverse.py       # Henderson 直接构造完整稠密 A 逆
+│   ├── pedigree_inverse.py       # 当前 D_A 的全同胞类压缩/Cholesky 逆
 │   ├── genomic.py                # 等位基因频率、G、D_G、E
 │   ├── genomic_inverse.py        # 从 PLINK 构建精确 G 逆与 auto-v1 后端选择
+│   ├── dominance_inverse.py      # 从 CSV/PLINK 构建精确 D_G 逆
 │   ├── single_step.py            # H、H_D 与 ID 对齐
-│   ├── api.py                    # 带 ID、类型、来源与求逆诊断的稳定入口
+│   ├── single_step_inverse.py    # canonical H/H_D block-precision 直接逆
+│   ├── api.py                    # 带 ID、类型和来源的稳定入口与产物对象
+│   ├── artifact_diagnostics.py   # NPZ 逆诊断解析与语义校验
 │   ├── linalg.py                 # 完整逆、CG/PCG、残差与自检
 │   ├── io.py                     # CSV/NPY/NPZ 矩阵、ID 与元数据读写
+│   ├── provenance.py             # 矩阵、系谱与基因型源的确定性指纹
 │   ├── validation.py             # ID、形状、有限值与对称性契约
 │   ├── pipeline.py               # 全矩阵流水线
 │   ├── cli.py                    # 参数解析与命令分派
@@ -86,12 +110,31 @@ HPmatrix/
 
 ### 2.2 推荐的 Python 接口
 
-包级 `build_*` 函数统一返回 `RelationshipMatrix`。对象包含 `.matrix`、`.ids`、`.kind`、`.metadata`；`.save()` 保留 ID 顺序，`.inverse()` 返回同样可保存的带标签对象，并在 `.diagnostics` 中记录方法、秩、λ 与残差。G 还有从 PLINK 源直接构建完整逆的 `build_g_inverse`，使实现能够访问 Woodbury 所需的中心化基因型因子。
+包级 `build_*` 函数统一返回 `RelationshipMatrix`。对象包含 `.matrix`、`.ids`、`.kind`、`.metadata`；`.save()` 保留 ID 顺序，`.inverse()` 返回同样可保存的带标签对象，并在 `.diagnostics` 中记录方法、秩、λ 与残差。专用逆函数保留系谱、基因型因子或 single-step 分块结构，避免把所有问题都降级为通用 n×n 分解。
 
 ```python
-from hpmatrix import build_a, build_e, build_g, build_g_inverse, build_h
+from hpmatrix import (
+    build_a,
+    build_a_inverse,
+    build_da,
+    build_da_inverse,
+    build_dg,
+    build_dg_inverse,
+    build_e,
+    build_g,
+    build_g_inverse,
+    build_h,
+    build_h_inverse,
+    build_hd,
+    build_hd_inverse,
+)
 
 A = build_a("data/pedigree.txt", output_path="output/A.npz")
+A_inv = build_a_inverse("data/pedigree.txt", output_path="output/A_inverse.npz")
+D_A = build_da("data/pedigree.txt", output_path="output/DA.npz")
+D_A_inv = build_da_inverse(
+    "data/pedigree.txt", inverse_method="auto", output_path="output/DA_inverse.npz"
+)
 G = build_g("data/geno", bending_val=0.01, output_path="output/G.npz")
 G_inv = build_g_inverse(
     "data/geno",
@@ -99,29 +142,56 @@ G_inv = build_g_inverse(
     inverse_method="auto",
     output_path="output/G_inverse.npz",
 )
+D_G = build_dg("data/geno", bending_val=0.01, output_path="output/DG.npz")
+D_G_inv = build_dg_inverse(
+    "data/geno",
+    bending_val=0.01,
+    inverse_method="auto",
+    output_path="output/DG_inverse.npz",
+)
 E = build_e(G, output_path="output/E.npz")
 H = build_h(A, G, tau=1.0, omega=1.0, output_path="output/H.npz")
-A_inv = A.inverse(output_path="output/A_inverse.npz")
+H_inv = build_h_inverse(
+    A,
+    G,
+    additive_inverse=A_inv,
+    genomic_inverse=G_inv,
+    output_path="output/H_inverse.npz",
+)
+H_D = build_hd(D_A, D_G, tau=1.0, omega=1.0, output_path="output/HD.npz")
+H_D_inv = build_hd_inverse(
+    D_A,
+    D_G,
+    pedigree_inverse=D_A_inv,
+    genomic_inverse=D_G_inv,
+    output_path="output/HD_inverse.npz",
+)
 
-print(H.kind, H.shape, H.ids[:3])
+print(H.kind, H_D.kind, H.shape, H.ids[:3])
 print(A_inv.diagnostics.method, A_inv.diagnostics.residual_frobenius)
 print(G_inv.diagnostics.method, G_inv.metadata["auto_policy"])
+print(H_inv.kind, H_D_inv.kind)
 ```
 
 | 接口 | 结果类型 | 作用 |
 |---|---|---|
 | `build_a(pedigree)` | `RelationshipMatrix(kind="A")` | 从路径或 DataFrame 构建 A |
+| `build_a_inverse(pedigree)` | `RelationshipMatrix(kind="A_inverse")` | 用 Henderson 系谱规则直接构造完整稠密 A⁻¹ |
 | `build_da(pedigree)` | `RelationshipMatrix(kind="D_A")` | 构建当前非近交定义的 D_A |
+| `build_da_inverse(pedigree, *, inverse_method="auto", lambda_reg=0, fallback="raise")` | `RelationshipMatrix(kind="D_A_inverse")` | 为当前 D_A 选择全同胞类压缩或 Cholesky |
 | `build_g(prefix, bending_val=0.01, block_size=2048)` | `RelationshipMatrix(kind="G")` | 从 PLINK 前缀构建 G |
 | `build_g_inverse(prefix, bending_val=0.01, block_size=2048, *, inverse_method="auto", lambda_reg=0)` | `RelationshipMatrix(kind="G_inverse")` | 从 PLINK 前缀直接构建精确稠密 G⁻¹；可选 Cholesky/Woodbury |
 | `build_dg(source, block_size=2048, bending_val=0)` | `RelationshipMatrix(kind="D_G")` | 从 PLINK 前缀或 CSV 构建 D_G；两种后端默认都不加 ridge |
+| `build_dg_inverse(source, block_size=2048, bending_val=0, *, inverse_method="auto", lambda_reg=0)` | `RelationshipMatrix(kind="D_G_inverse")` | 从 CSV/PLINK 因子直接构建 D_G⁻¹；可选 Cholesky/Woodbury |
 | `build_e(G)` | `RelationshipMatrix(kind="E")` | 接受带标签对象、`(matrix, ids)` 或显式带 IDs 的数组 |
 | `build_h(A, G, ...)` | `RelationshipMatrix(kind="H")` | 校验输入类型与 ID 后构建 H |
+| `build_h_inverse(A, G, *, tau=1, omega=1, ...)` | `RelationshipMatrix(kind="H_inverse")` | 用 canonical block-precision 公式直接构造 H⁻¹ |
 | `build_hd(D_A, D_G, ...)` | `RelationshipMatrix(kind="H_D")` | 校验输入类型与 ID 后构建 H_D |
+| `build_hd_inverse(D_A, D_G, *, tau=1, omega=1, ...)` | `RelationshipMatrix(kind="H_D_inverse")` | 用同一 canonical 公式直接构造 H_D⁻¹ |
 | `invert_matrix(K, ...)` / `artifact.inverse()` | `RelationshipMatrix(kind="*_inverse")` | 对任一类矩阵构建可审计的完整逆 |
 | `load_relationship_matrix(path, kind=None)` | `RelationshipMatrix` | 读取 CSV、NPY 或 NPZ；NPZ 会恢复类型、来源和逆诊断 |
 
-`pedigree.py`、`genomic.py`、`genomic_inverse.py`、`single_step.py` 和 `linalg.py` 中返回裸数组、`(matrix, ids)` 或结构化数值结果的低层函数继续保留，供旧代码和算法级调用使用。`save_matrix`、`run_matrix_pipeline`、`validate_relationship_matrix` 与 `invert_spd` 也仍是公开兼容入口。
+`pedigree.py`、`additive_inverse.py`、`pedigree_inverse.py`、`genomic.py`、`genomic_inverse.py`、`dominance_inverse.py`、`single_step.py`、`single_step_inverse.py` 和 `linalg.py` 中返回裸数组、`(matrix, ids)` 或结构化数值结果的低层函数继续保留，供旧代码和算法级调用使用。`save_matrix`、`run_matrix_pipeline`、`validate_relationship_matrix` 与 `invert_spd` 也仍是公开兼容入口。
 
 H 要求 G 的所有 ID 都存在于 A 中，允许 G 只覆盖部分系谱个体；计算时按 A 的顺序重排 G，输出顺序保持 A 的 ID 顺序。
 
@@ -150,7 +220,7 @@ python -m pytest -q
 python -m pip install -e ".[plink,test]"
 ```
 
-`pyproject.toml` 中的版本是当前兼容下限声明；GitHub CI 覆盖 Linux 上的 Python 3.10、3.12 和 3.13，并从构建后的 wheel 外部检查新旧入口。本轮在本地 Python 3.12 环境通过 427 项测试；其中包括 57 项 G 逆专项测试和 3 项 CLI 增量测试。真实 PLINK fixture 和 Windows/macOS CI 仍未进入支持矩阵。
+`pyproject.toml` 中的版本是当前兼容下限声明；GitHub CI 覆盖 Linux 上的 Python 3.10、3.12 和 3.13，并从构建后的 wheel 外部检查新旧入口。本轮测试已覆盖专用稠密逆、通用逆、API/CLI、输出往返与输入错误；最终通过数以最终 CI 为准，不在合并前文档中预填。真实 PLINK fixture 和 Windows/macOS CI 仍未进入支持矩阵。
 
 HPC4 只用于本地黄金测试通过后的规模、病态矩阵和跨软件验证。所有连接、提交和控制只经 HOM03；分区、资源和 Module 在每次提交前动态发现，重任务不得在登录 shell 运行。详见 `docs/maintenance-audit.md` 第 8 节。
 
@@ -193,7 +263,9 @@ G 与 PLINK 后端的 D_G 按 2048 个 SNP 一块读取（可从 Python API 修�
 | `A.npy` + `A_ids.npy` | 数值数组与同名 ID sidecar，适合高效数值交换 |
 | `A.npz` | 单文件保存 `matrix`、`ids` 与版本化 JSON 元数据 |
 
-**可复现交接和逆矩阵归档优先使用 NPZ。** 它会保存矩阵类型、构建参数、复合矩阵的上游来源以及逆矩阵诊断。NPY 更适合只需要数值与 ID 的快速交换；CSV 适合小矩阵检查和通用文本互操作。三种格式读取时都会检查矩阵与 ID，CSV 还要求行列标签完全相同且顺序一致。CSV/NPY 不嵌入构建元数据：`RelationshipMatrix.save()` 只输出数值与 ID；若直接向低层 `save_matrix(..., metadata=...)` 请求这两种格式，则会明确报错，避免误以为 metadata 已被保存。
+**可复现交接和逆矩阵归档优先使用 NPZ。** 它会保存矩阵类型、构建参数、复合矩阵的上游来源以及逆矩阵诊断。当前 `matrix_fingerprint` v2 将 ID 顺序、精确数值 dtype 与规范化为小端后的原始数值字节一起纳入 SHA-256；它不会先转成 float64，因此能区分 `2**53` 以上相邻 int64，也会区分数值相同但 dtype 不同的矩阵。`artifact_fingerprint` 再把矩阵指纹、kind 和完整 metadata 绑定；NPZ 加载会核验两层指纹。它们是意外损坏/错配检测，不是带密钥的真实性签名。
+
+NPY 更适合只需要数值与 ID 的快速交换；CSV 适合小矩阵检查和通用文本互操作。三种格式读取时都会检查矩阵与 ID，CSV 还要求行列标签完全相同且顺序一致。CSV/NPY 不嵌入构建元数据：`RelationshipMatrix.save()` 只输出数值与 ID；若直接向低层 `save_matrix(..., metadata=...)` 请求这两种格式，则会明确报错，避免误以为 metadata 已被保存。
 
 所有下游矩阵运算都应先按 ID 对齐，再检查形状、有限值与对称性。
 
@@ -218,8 +290,8 @@ hpmatrix build_A \
   --pedigree handoff_demo/input/pedigree.txt \
   --out handoff_demo/output/A.npz
 
-hpmatrix invert \
-  --matrix handoff_demo/output/A.npz \
+hpmatrix build_A_inverse \
+  --pedigree handoff_demo/input/pedigree.txt \
   --out handoff_demo/output/A_inverse.npz
 ```
 
@@ -232,7 +304,7 @@ hpmatrix invert \
 0.5  0.5  0.5  1.0
 ```
 
-逆文件会记录 Cholesky/伪逆方法、λ、秩和残差。另可运行 `python matrix_inverse.py` 执行随机 SPD 矩阵的 Cholesky、CG 和 PCG 自检；它不替代七类矩阵的完整测试套件。
+逆文件会记录 Henderson 方法、秩、孟德尔抽样方差范围和结构化 identity 残差。若只有已保存的 A 而没有系谱，仍可使用通用 `hpmatrix invert`；另可运行 `python matrix_inverse.py` 执行随机 SPD 矩阵的 Cholesky、CG 和 PCG 自检，但它不替代七类矩阵的完整测试套件。
 
 ### 5.2 单独构建各类矩阵
 
@@ -244,8 +316,15 @@ mkdir -p output
 hpmatrix build_A \
   --pedigree data/pedigree.txt --out output/A.npz
 
+hpmatrix build_A_inverse \
+  --pedigree data/pedigree.txt --out output/A_inverse.npz
+
 hpmatrix build_DA \
   --pedigree data/pedigree.txt --out output/DA.npz
+
+hpmatrix build_DA_inverse \
+  --pedigree data/pedigree.txt --method auto \
+  --lambda-reg 0 --fallback raise --out output/DA_inverse.npz
 
 hpmatrix build_G \
   --bfile data/geno --bending 0.01 --out output/G.npz
@@ -253,11 +332,17 @@ hpmatrix build_G \
 # 从基因型源直接构建精确稠密 G 逆；auto 会记录实际后端和选择原因
 hpmatrix build_G_inverse \
   --bfile data/geno --bending 0.01 --lambda-reg 0 \
-  --method auto --block-size 2048 --out output/G_inverse.npz
+  --method auto --block-size 2048 --max-residual 1e-8 \
+  --out output/G_inverse.npz
 
 # build_DG 是规范名称；旧命令 build_D 仍保留一个兼容周期
 hpmatrix build_DG \
-  --bfile data/geno --bending 0 --out output/DG.npz
+  --bfile data/geno --bending 0.01 --out output/DG.npz
+
+# --genotype 同时接受 PLINK 前缀和含首列 ID 的基因型 CSV
+hpmatrix build_DG_inverse \
+  --genotype data/geno --bending 0.01 --lambda-reg 0 \
+  --method auto --block-size 2048 --out output/DG_inverse.npz
 
 hpmatrix build_E \
   --gmatrix output/G.npz --out output/E.npz
@@ -267,13 +352,23 @@ hpmatrix build_H \
   --tau 1.0 --omega 1.0 --lambda_reg 0 \
   --out output/H.npz
 
+hpmatrix build_H_inverse \
+  --amatrix output/A.npz --gmatrix output/G.npz \
+  --ainverse output/A_inverse.npz --ginverse output/G_inverse.npz \
+  --tau 1.0 --omega 1.0 --out output/H_inverse.npz
+
 hpmatrix build_HD \
   --damatrix output/DA.npz --dgmatrix output/DG.npz \
   --tau 1.0 --omega 1.0 --lambda_reg 0 \
   --out output/HD.npz
+
+hpmatrix build_HD_inverse \
+  --damatrix output/DA.npz --dgmatrix output/DG.npz \
+  --dainverse output/DA_inverse.npz --dginverse output/DG_inverse.npz \
+  --tau 1.0 --omega 1.0 --out output/HD_inverse.npz
 ```
 
-H/H_D 默认不再隐式正则化 A22/G22，符合当前选定的 Martini 分块公式。E 使用传入的 G，因此这里得到的是含 `0.01 I` 扰动的 G 的逐元素平方。
+H/H_D 原矩阵构建器默认不再隐式正则化 A22/G22，符合当前选定的 Martini 分块公式。直接 H⁻¹/H_D⁻¹ 命令没有 `--lambda-reg`，且可选分量逆必须对应输入矩阵本身；当前 NPZ 会用矩阵/系谱/基因型源指纹核验这一点。旧产物或裸数组只有在调用者确认来源后才能显式增加 `--trust-provided-inverses`。省略可选逆文件时，缺失分量用严格 Cholesky 计算。E 使用传入的 G，因此这里得到的是含 `0.01 I` 扰动的 G 的逐元素平方。
 
 ### 5.3 一次构建全部矩阵
 
@@ -309,9 +404,16 @@ hpmatrix run_smart \
 | G⁻¹ 的 `lambda_reg` / CLI `build_G_inverse --lambda-reg` | 0 | 求逆目标额外加入的 ridge；总 ridge 为 `bending_val + lambda_reg` |
 | CLI `build_G_inverse --block-size` | 2048 | 计算频率和中心化因子时每次读取的 SNP 数 |
 | D_G 的 `bending_val` / CLI `--bending`、流水线 `--dg-bending` | 0 | 构建完 D_G 后显式加 `bending × I`；CSV 与 BED 语义一致 |
+| D_G⁻¹ 的 `inverse_method` / CLI `build_DG_inverse --method` | `auto` | 零总 ridge 选严格 Cholesky；正总 ridge 且 `2q<n` 选 Woodbury；等号选 Cholesky |
+| D_G⁻¹ 的 `lambda_reg` / CLI `build_DG_inverse --lambda-reg` | 0 | 求逆目标额外加入的 ridge；总 ridge 为 `bending_val + lambda_reg` |
+| D_A⁻¹ 的 `inverse_method` / CLI `build_DA_inverse --method` | `auto` | `2k<n` 选全同胞类压缩；`2k>=n` 选 Cholesky；无完整双亲类时解析求逆 |
+| D_A⁻¹ 的 `lambda_reg` / `fallback` | 0 / `raise` | ridge 与伪逆回退都必须显式请求；pinv 回退会物化完整 D_A，不声称压缩优化 |
 | `tau` / `--tau` | 1.0 | H/H_D 中基因组块逆的权重 |
 | `omega` / `--omega` | 1.0 | H/H_D 中系谱块逆的权重 |
 | H/H_D 的 `lambda_reg` / `--lambda_reg` | 0 | canonical 公式；正值显式启用旧版 A22/G22 双块 ridge 兼容行为 |
+| H⁻¹/H_D⁻¹ 的 `tau` / `omega` | 1.0 / 1.0 | canonical precision 校正的权重；专用直接逆不提供 legacy `lambda_reg` |
+| H⁻¹/H_D⁻¹ 的 `trust_provided_inverses` / CLI `--trust-provided-inverses` | `False` / 不启用 | 默认拒绝无法用来源指纹核验的预计算逆；仅用于调用者已独立确认的旧产物或裸数组 |
+| 精确逆的 `max_residual` / CLI `--max-residual` | `1e-8` | 同时限制 identity residual 的最大元素与 `Frobenius/sqrt(n)`；H/H_D 直接逆只对分量证书应用此门 |
 | `--use_float32` | 不启用 | H/H_D 使用局部 float32 工作矩阵；不污染 builder，部分逆/中间量仍为 float64，收益需实测 |
 | `block_size` | 2048 | G/D_G 每次读取的 SNP 数；普通构建器由 Python API 提供，`build_G_inverse` 另有 CLI `--block-size` |
 | 流水线 `--output-format` | `csv` | 一次选择七类矩阵的 `csv`、`npy` 或 `npz` 输出 |
@@ -322,7 +424,7 @@ hpmatrix run_smart \
 
 ## 6. 求逆与 CG/PCG 用法
 
-完整逆既可通过带标签 Python API，也可通过 `hpmatrix invert` 从 CSV、NPY 或 NPZ 输入直接生成。G⁻¹ 的专用入口还可以直接读取 PLINK 并使用 Woodbury。直接执行 `python matrix_inverse.py` 仍只运行旧自检。
+完整逆既可通过带标签 Python API，也可通过 `hpmatrix invert` 从 CSV、NPY 或 NPZ 输入直接生成。A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 另有专用入口；它们分别利用系谱、基因型因子或 single-step 分块结构。直接执行 `python matrix_inverse.py` 仍只运行旧自检。
 
 ### 6.1 计算并保存完整逆矩阵
 
@@ -332,11 +434,17 @@ Python API 会保留矩阵类型、ID、上游来源和数值诊断：
 from hpmatrix import load_relationship_matrix
 
 A = load_relationship_matrix("handoff_demo/output/A.npz")
-A_inv = A.inverse(output_path="handoff_demo/output/A_inverse.npz")
+A_inv = A.inverse(
+    max_residual=1e-8,
+    output_path="handoff_demo/output/A_inverse.npz",
+)
 diag = A_inv.diagnostics
-print(diag.method, diag.rank, diag.residual_frobenius)
-if diag.residual_frobenius > 1e-8:
-    raise RuntimeError("本小样例的逆矩阵残差超过阈值")
+print(
+    diag.method,
+    diag.rank,
+    diag.residual_max,
+    diag.residual_frobenius / len(A.ids) ** 0.5,
+)
 ```
 
 等价 CLI 为：
@@ -345,12 +453,18 @@ if diag.residual_frobenius > 1e-8:
 hpmatrix invert \
   --matrix handoff_demo/output/A.npz \
   --out handoff_demo/output/A_inverse.npz \
-  --lambda_reg 0 --fallback raise
+  --lambda_reg 0 --fallback raise --max-residual 1e-8
 ```
 
-输入为 CSV/NPY 时没有可推断的矩阵类型，可额外传 `--matrix-name A`。严格接口会检查非空方阵、有限实数和对称性，默认 `lambda_reg=0`、`fallback="raise"`；确实需要 Moore–Penrose 伪逆时须显式传 `fallback="pinv"`。结果中的残差针对**实际被求逆的矩阵**（含显式 ridge）计算。上述阈值用于小样例；大规模或病态问题需结合维度与条件数设定标准。
+输入为 CSV/NPY 时没有可推断的矩阵类型，可额外传 `--matrix-name A`。严格接口会检查非空方阵、有限实数和对称性，默认 `lambda_reg=0`、`fallback="raise"`；确实需要 Moore–Penrose 伪逆时须显式传 `fallback="pinv"`。结果中的残差针对**实际被求逆的矩阵**（含显式 ridge）计算。
 
-低层 `invert_spd` 返回 `InverseResult`，适合只处理裸数组的调用。`safe_inv_spd` 仅作为旧 API 兼容入口：它仍默认 `lambda_reg=1e-4`、返回裸数组并在 Cholesky 失败时回退伪逆；新代码不要用它推断求逆方法。
+包级精确逆 API 和 CLI 默认使用 `max_residual=1e-8` 作为数值质量门。设 `R=K_target @ K_inverse-I`，仅当 `max(abs(R)) <= max_residual` 且 `||R||_F/sqrt(n) <= max_residual` 时才返回产物。因此，“Cholesky/Woodbury/Henderson 已完成”并不自动等于逆可用：病态目标即使分解成功，也可能因真实 identity residual 过大而被拒绝。优先检查尺度、数据质量与条件数，并根据科学目标增加适当 ridge；只有审阅诊断后才应放宽阈值，不能用调大 `max_residual` 掩盖病态矩阵。float32 的舍入误差通常高于该严格默认门；需要单精度节省内存时，应先检查返回/报错中的两个残差，再显式选择合适阈值（常见量级约 `1e-6`，但不是统一保证），实现不会按 dtype 自动放宽质量标准。
+
+显式 `pinv` 的秩亏目标本来就满足 `K K^+ != I`，因此不套用上述 exact-identity 门，但仍记录 method、rank 和 identity residual，调用者必须把它作为 Moore–Penrose 伪逆而非普通逆解释。H⁻¹/H_D⁻¹ 的直接路径为避免物化 H/H_D，只验证参与公式的分量逆和校正块正定性，不声称拥有全局 `||H H^-1-I||` 证书；若通过 `trust_provided_inverses=True` 接受无诊断旧产物，则其数值质量由调用者承担。
+
+低层 `invert_spd` 返回 `InverseResult`，适合只处理裸数组的调用。Cholesky 成功路径（包括显式允许 pinv 回退但实际目标为 SPD 时）让 LAPACK 在包拥有的 Fortran-order 工作矩阵上原位分解，并让三角求解覆盖 Fortran-order 单位阵作为最终逆；残差从未修改的调用方输入按有界行条带重建。它不修改调用方矩阵，也不保留独立的 n×n target/factor 或 RHS/output 双份缓冲。若原位 Cholesky 真正失败，实现会从未修改的输入重建目标，再执行显式请求的 pinv，绝不对被部分覆盖的因子缓冲做伪逆。`safe_inv_spd` 仅作为旧 API 兼容入口：它仍默认 `lambda_reg=1e-4`、返回裸数组并在 Cholesky 失败时回退伪逆；新代码不要用它推断求逆方法。
+
+2026-09-09 本地同口径检查（Windows 11、i5-12600KF、OpenBLAS 4 线程、n=2000、float64、5 个独立进程中位数）显示：旧式复制路径与当前复用路径分别为 0.3341 s / 0.3408 s，调用增量峰值 RSS 为 157.29 / 92.09 MiB。当前改动的可复现收益是约 41.5% 的峰值增量内存，而不是计算加速；不同 BLAS、线程与机器上需重新测量。
 
 ### 6.2 从 PLINK 基因型直接构建 G⁻¹
 
@@ -365,6 +479,7 @@ G_inv = build_g_inverse(
     lambda_reg=0.0,
     block_size=2048,
     inverse_method="auto",
+    max_residual=1e-8,
     output_path="output/G_inverse.npz",
 )
 
@@ -379,7 +494,7 @@ CLI 对应为：
 hpmatrix build_G_inverse \
   --bfile data/geno \
   --bending 0.01 --lambda-reg 0 \
-  --method auto --block-size 2048 \
+  --method auto --block-size 2048 --max-residual 1e-8 \
   --out output/G_inverse.npz
 ```
 
@@ -410,13 +525,126 @@ NPZ 会记录请求方法、实际方法、`auto_policy="positive-total-ridge-an
 
 Woodbury 避免分解 n×n 的 G，但不能绕过完整逆的输出下界：结果本身有 n² 个 `float64`，至少占 `8*n*n` 字节，时间仍含 O(n²q)，CSV/NPY/NPZ 写盘也是 O(n²)。若下游只需要 `G^-1 @ b`，应向 `cg_solve`/`pcg_solve` 提供合适的 `matvec`，或使用后续的基因型算子接口，而不是生成每一列完整逆。
 
-### 6.3 求解 Kx = b，不显式生成完整逆
+### 6.3 从系谱直接构建 A⁻¹
+
+`build_a_inverse` 采用 [Henderson 的直接规则](https://doi.org/10.2307/2529339)。对亲本先于后代的系谱，令 `P` 的每一行保存已知亲本的 `1/2` 传播系数，`D` 保存由亲本近交系数决定的孟德尔抽样方差，则
+
+$$
+A=(I-P)^{-1}D(I-P)^{-\mathsf T},
+\qquad
+A^{-1}=(I-P)^\mathsf T D^{-1}(I-P).
+$$
+
+实现直接累计右式，不对完整 A 做 O(n³) Cholesky；为得到与当前 tabular A 完全一致的亲本近交系数并生成残差证书，总体仍是 O(n²) 时间和 O(n²) 稠密输出空间。输出 ID 使用补全父母后的确定性 parent-before-offspring 顺序。
+
+```python
+from hpmatrix import build_a_inverse
+
+A_inv = build_a_inverse(
+    "data/pedigree.txt",
+    output_path="output/A_inverse.npz",
+)
+print(A_inv.diagnostics.method)  # henderson
+```
+
+此专用入口不隐式加 ridge，也不回退 pinv。若目标本来就是 `(A+lambda*I)^-1` 或 A 的 Moore–Penrose 伪逆，应先明确构建该目标，再调用通用逆接口，不能把它称为 Henderson 的原始 A⁻¹。
+
+### 6.4 当前非近交 D_A 的全同胞类压缩逆
+
+当前 D_A 仍是固定 `D_ii=1` 的非近交目标。对双亲均已知的个体 i、j，非对角元素为
+
+$$
+(D_A)_{ij}=\frac14\left(
+A_{s_i s_j}A_{d_i d_j}+A_{s_i d_j}A_{d_i s_j}
+\right),
+$$
+
+任一方缺失亲本的行在当前定义下没有非对角显性关系。`build_da_inverse` 把相同无序双亲对的个体归为一类；设完整双亲类数为 k、类 g 大小为 n_g、类间关系为 c_gh，则 `(D_A+lambda I)` 在类均值子空间中的矩阵为
+
+$$
+B_{gg}=1+\lambda+(n_g-1)c_{gg},\qquad
+B_{gh}=\sqrt{n_gn_h}\,c_{gh},
+$$
+
+类内对比子空间的特征值为 `1+lambda-c_gg`。实现只分解 k×k 的 B，然后精确展开类均值和类内对比；总体量级为 O(n²+k³)，完整返回值仍占 O(n²)。`auto` 的公开边界固定为：
+
+- k=0 时走解析对角路径；
+- `2k<n` 时使用 `full_sib` 压缩；
+- `2k=n` 或 `2k>n` 时使用完整 Cholesky。
+
+这是稳定、可复现的维度政策，不是所有 BLAS、线程数和硬件上的实测速率交叉点。
+
+```python
+from hpmatrix import build_da_inverse
+
+D_A_inv = build_da_inverse(
+    "data/pedigree.txt",
+    inverse_method="auto",
+    lambda_reg=0.0,
+    fallback="raise",
+    output_path="output/DA_inverse.npz",
+)
+print(D_A_inv.metadata["selected_inverse_method"])
+```
+
+这一压缩是当前同胞块结构的精确重参数化，不是一般近交显性关系矩阵的 Henderson 式直接逆。[Hoeschele 与 VanRaden 1991](https://doi.org/10.3168/jds.S0022-0302(91)78203-9) 给出了增广 sire×dam subclass 模型的稀疏精度构造；将该增广联合精度边缘化到动物层通常会产生稠密 Schur 补，不能直接宣称为本项目完整、同维 D_A⁻¹ 的公式。显式 `fallback="pinv"` 只表示在 SPD 路径失败后物化完整 D_A 并求 Moore–Penrose 伪逆，不具有全同胞压缩的性能承诺。
+
+### 6.5 从 CSV/PLINK 直接构建 D_G⁻¹
+
+`build_dg_inverse` 接受与 `build_dg` 相同的含首列 ID 的基因型 CSV 或 PLINK 前缀。令 W 为去除零信息列后的 Vitezica 显性编码因子、`s_D` 为当前 D_G 缩放、`delta=bending_val+lambda_reg`，则
+
+$$
+D_{G,\delta}=\frac{WW^\mathsf T}{s_D}+\delta I,
+\qquad
+D_{G,\delta}^{-1}=\frac1\delta\left[
+I-W(W^\mathsf TW+s_D\delta I)^{-1}W^\mathsf T
+\right].
+$$
+
+Woodbury 形式要求 `delta>0`。与样本中心化的 G 不同，原始零 ridge D_G 在 W 满行秩时可以正定，因此 `auto` 在 `delta=0` 时尝试严格 Cholesky；若秩不足则明确失败。`delta>0` 时，仅 `2q<n` 选择 Woodbury，`2q>=n` 选择 Cholesky，其中 q 是非零 Vitezica 编码列数。Cholesky 为 O(n³)，Woodbury 为 O(n²q+nq²+q³)，两者都返回同一个完整目标的精确稠密逆；该维度边界同样不是跨硬件性能承诺。
+
+```python
+from hpmatrix import build_dg_inverse
+
+D_G_inv = build_dg_inverse(
+    "data/genotype.csv",  # 也可写 PLINK 前缀 data/geno
+    bending_val=0.01,
+    lambda_reg=0.0,
+    inverse_method="auto",
+    output_path="output/DG_inverse.npz",
+)
+print(D_G_inv.diagnostics.method, D_G_inv.metadata["selection_reason"])
+```
+
+专用 D_G⁻¹ 不提供 pinv 回退。确实需要零 ridge D_G 的伪逆时，先用 `build_dg` 构建原矩阵，再显式调用 `invert_matrix(..., fallback="pinv")`，并把产物标为伪逆而非精确逆。
+
+### 6.6 直接构建 canonical H⁻¹ / H_D⁻¹
+
+令 `E_g` 把按 ID 对齐的基因型个体块嵌入完整系谱顺序，`A_22` 和 `D_A22` 是原系谱关系矩阵的主子矩阵（不是从 A⁻¹/D_A⁻¹ 中切出的块）。专用入口使用 [Martini 等人的 canonical single-step 精度关系](https://doi.org/10.1186/s12711-018-0386-x)：
+
+$$
+H^{-1}=A^{-1}+E_g\left(\tau G^{-1}-\omega A_{22}^{-1}\right)E_g^\mathsf T,
+$$
+
+$$
+H_D^{-1}=D_A^{-1}+E_g\left(\tau D_G^{-1}-\omega D_{A22}^{-1}\right)E_g^\mathsf T.
+$$
+
+`build_h_inverse` / `build_hd_inverse` 不先构造 H/H_D。调用者可传入上述三个带 ID 的分量逆；缺失分量使用 `lambda_reg=0`、`fallback="raise"` 的严格 Cholesky。为复用专用路径，可把 `build_a_inverse`、`build_da_inverse`、`build_g_inverse` 或 `build_dg_inverse` 的对应结果传入。当前产物会核对完整矩阵或规范化系谱/基因型源指纹，A22/D_A22 还会核对实际主子矩阵指纹；来源不同、非零 inverse ridge 或 `method="pinv"` 都会被拒绝。旧产物和裸数组无法自证来源，默认也会拒绝；调用者已独立验证时才能显式传 `trust_provided_inverses=True`（CLI 为 `--trust-provided-inverses`）。
+
+这里没有 `lambda_reg` 参数是有意的：旧 H/H_D 原矩阵构建器的正 lambda 会同时改变多个分块，canonical 精度恒等式不是那个 legacy 目标的逆。同理，把 A⁺、G⁺ 等分量伪逆代入上式，通常不等于 H⁺，不能标成 exact。若科学目标是 legacy ridged H/H_D 或整个矩阵的 Moore–Penrose 伪逆，应先构建该完整目标，再使用通用逆 API。
+
+专用结果记录三个分量的诊断和校正块范数，但不声称已经计算 `||HH^-1-I||`：做这个全局证书必须先物化 H，会抵消直接路径的主要意义。结果本身仍是 n×n 稠密矩阵，组装、返回和输出至少为 O(n²)。
+
+### 6.7 求解 Kx = b，不显式生成完整逆
 
 ```python
 import numpy as np
 from matrix_inverse import (
-    pcg_solve, cg_solve,
-    jacobi_precond_from_diag, relative_residual,
+    pcg_solve,
+    cg_solve,
+    jacobi_precond_from_diag,
+    relative_residual,
 )
 
 K = np.array([[2.0, 1.0], [1.0, 2.0]])
@@ -425,7 +653,11 @@ matvec = lambda v: K @ v
 precond = jacobi_precond_from_diag(np.diag(K))
 
 x, iterations, reported_residual = pcg_solve(
-    matvec, b, precond, tol=1e-10, max_iter=100,
+    matvec,
+    b,
+    precond,
+    tol=1e-10,
+    max_iter=100,
 )
 true_residual = relative_residual(K, x, b)
 print("PCG:", x, iterations, reported_residual, true_residual)
@@ -433,7 +665,10 @@ if not np.isfinite(true_residual) or true_residual > 1e-8:
     raise RuntimeError("PCG 未达到本例精度要求")
 
 x_cg, iterations_cg, reported_cg = cg_solve(
-    matvec, b, tol=1e-10, max_iter=100,
+    matvec,
+    b,
+    tol=1e-10,
+    max_iter=100,
 )
 print("CG:", x_cg, iterations_cg, relative_residual(K, x_cg, b))
 ```
@@ -477,7 +712,7 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 - 2026-09-07：在 HET01 的 Slurm 作业 5469 中进行 16 项补充检查。原求逆自检通过，Cholesky 残差 Frobenius 范数约 `1.36e-11`；PCG/CG 对参考解的相对误差约 `5.50e-13` / `6.28e-13`。
 - 四个体系谱的 A 与手算一致，全同胞 D_A 为 0.25；无缺失小型基因型的 G/D_G 与直接公式一致。
 - 未重跑全部大规模基准，也未把补充小样例检查扩展解释为任意数据的精度保证。
-- 2026-09-08：完成首轮模块拆分、带标签 API/输出契约和源感知 G⁻¹。本地 427 项测试覆盖新旧导出与签名、A/D_A/G/D_G/E/H/H_D、七类完整逆、57 项 G 逆专项、3 项 CLI 增量、CSV/NPY/NPZ 往返、流水线、输入错误和求解自检。
+- 2026-09-08：完成首轮模块拆分、带标签 API/输出契约，以及 A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 的专用稠密路径。测试覆盖新旧导出与签名、七类原矩阵/完整逆、专用后端边界、CSV/NPY/NPZ 往返、流水线、输入错误和求解自检；最终通过数以最终 CI 为准。
 
 历史数值样例曾在 HET01 allocation 中运行通过：四个体 A 的逆残差 Frobenius 范数为 `6.47e-16`，示例 CG/PCG 的真实相对残差约 `4.97e-17`。当前第 5.1/6.1 节的 NPZ 与带标签 API 工作流由本地自动化测试覆盖，尚未借此声称新的集群规模结论。
 
@@ -489,7 +724,11 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 | 已解决 | CSV/NPY/NPZ 矩阵与 ID 契约 | 保留文本 ID，检查 ID 唯一性、行列顺序、形状、有限值和对称性；NPZ 另保存版本化元数据 |
 | 已解决 | 七类矩阵和完整逆缺少统一应用接口 | `RelationshipMatrix`、七个 `build_*`、`invert_matrix`、CLI `invert` 及三格式流水线已覆盖 |
 | 已解决 | 严格完整逆 | `invert_spd` 默认失败即报错；显式伪逆会返回方法、秩、λ 和真实目标残差 |
+| 已解决 | A⁻¹ 依赖通用 O(n³) 分解 | `build_a_inverse` / `build_A_inverse` 用 Henderson 规则在 O(n²) 总体工作内直接构造完整稠密 A⁻¹ |
+| 已解决（限定目标） | 当前 D_A⁻¹ 缺少结构化路径 | `build_da_inverse` / `build_DA_inverse` 在 `2k<n` 时精确压缩全同胞类，否则严格 Cholesky；只适用于当前非近交、对角 1 的 D_A 定义 |
 | 已解决 | G⁻¹ 不能利用中心化基因型因子 | `build_g_inverse` / `build_G_inverse` 提供精确 Cholesky/Woodbury 后端，并记录 auto-v1 决策与真实残差 |
+| 已解决 | D_G⁻¹ 不能利用 Vitezica 编码因子 | `build_dg_inverse` / `build_DG_inverse` 支持 CSV/PLINK；正总 ridge 且 `2q<n` 用 Woodbury，零 ridge 尝试严格 Cholesky |
+| 已解决（canonical） | H⁻¹/H_D⁻¹ 需先构造完整 H/H_D 再求逆 | 专用入口直接组装 block precision；用来源指纹绑定预计算分量，拒绝错源、pinv 和非零 inverse ridge，不提供 legacy lambda |
 | 已解决 | H/H_D 隐式 `1e-4` 双块 ridge | canonical 默认改为 0；旧结果通过显式 `--lambda_reg 1e-4` 可复现 |
 | 已解决 | 全缺失/非法/无信息 SNP | 全缺失位点不进入分母，非法剂量和零信息集合明确报错 |
 | 待处理 | Python/R 性能统计范围与 ID 对齐不同 | 加速比和内存比需要统一口径后重测 |
@@ -497,9 +736,9 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 | 待处理 | D_A 仅是非近交定义 | 近交群体需方法限定、警告和另行验证的完整定义 |
 | 部分解决 | CG/PCG 终止契约不完整 | 真实退出残差已重算；仍需增加结构化收敛/breakdown 状态和输入域校验 |
 | 已解决 | pipeline 输入缺失或配置无法产生产物 | 无输入抛 `ValueError`；缺失系谱/PLINK 三件套抛 `FileNotFoundError`；CSV 仅在 `build_de=True` 时作为 D_G 输入 |
-| 待处理 | 无稀疏 A 逆、H 逆校正块及目标软件格式 | 这是下一批性能与 BLUPF90/HIBLUP/ASReml 兼容工作的重点 |
+| 待处理 | 无稀疏/因子化逆、单独 single-step 校正块产物及目标软件格式 | 所有现有输出仍为 O(n²) 稠密矩阵；这是下一批性能与 BLUPF90/HIBLUP/ASReml 兼容工作的重点 |
 
-后续顺序：**数值变换分层与外部频率 → 稀疏逆与软件适配 → CG/PCG 状态 → 同口径性能基准 → 稳定版发布**。BLAS 负责的矩阵乘法和 LAPACK 分解继续复用 NumPy/SciPy；优化重点是算法路径、内存副本、稀疏表示和 I/O。
+后续顺序：**数值变换分层与外部频率 → 稀疏/因子化产物与软件适配 → CG/PCG 状态 → 同口径性能基准 → 稳定版发布**。BLAS 负责的矩阵乘法和 LAPACK 分解继续复用 NumPy/SciPy；优化重点是算法路径、问题维度、内存副本、稀疏表示和 I/O，而不是重写成熟内核。
 
 ## 10. 团队仓库交接范围
 
@@ -523,4 +762,4 @@ handoff_demo/
 
 不要全局忽略全部 CSV/NPY/NPZ，后续的小型回归样例可能需要提交。正式发布前按团队仓库约定补充贡献者、算法与代码来源、许可证信息，并记录验证所用的代码版本。
 
-交接时建议按以下顺序演示：用 `RelationshipMatrix` 构建 A/G/H → 重载 NPZ 并检查来源 → 用 `.inverse()` 或 CLI `invert` 导出通用逆 → 用 `build_g_inverse` 演示 auto-v1 的 G⁻¹ 后端与元数据 → 演示 pipeline 三种格式 → 一起确认第 9 节剩余限制。
+交接时建议按以下顺序演示：用 `RelationshipMatrix` 构建 A/G/H → 重载 NPZ 并检查来源 → 用 `.inverse()` 或 CLI `invert` 导出通用逆 → 分别演示 Henderson A⁻¹、全同胞压缩 D_A⁻¹、Woodbury D_G⁻¹ 与 canonical H⁻¹/H_D⁻¹ 的方法元数据 → 演示 pipeline 三种格式 → 一起确认第 9 节剩余限制。

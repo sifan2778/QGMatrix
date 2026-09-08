@@ -39,13 +39,11 @@ _CLI_DEPENDENCIES = (
     "build_e_matrix_hadamard",
     "build_g_matrix_vanraden",
     "build_hd_matrix",
-    "load_matrix_with_ids",
     "load_pedigree",
     "log",
     "renumber_pedigree",
     "run_from_config",
     "run_matrix_pipeline",
-    "save_matrix",
 )
 
 

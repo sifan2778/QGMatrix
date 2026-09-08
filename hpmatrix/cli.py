@@ -6,14 +6,28 @@ import argparse
 import os
 
 from ._logging import log
-from .api import build_g_inverse
+from .api import (
+    build_a_inverse,
+    build_da_inverse,
+    build_dg_inverse,
+    build_g_inverse,
+    build_h_inverse,
+    build_hd_inverse,
+    load_relationship_matrix,
+)
 from .genomic import (
     build_d_matrix_vitezica,
     build_e_matrix_hadamard,
     build_g_matrix_vanraden,
 )
-from .io import load_matrix_metadata, load_matrix_with_ids, save_matrix
-from .linalg import invert_spd
+from .io import _save_verified_matrix as save_matrix
+from .linalg import (
+    DEFAULT_MAX_INVERSE_RESIDUAL,
+    InverseResult,
+    _validated_max_inverse_residual,
+    invert_spd,
+    require_inverse_quality,
+)
 from .pedigree import (
     build_a_matrix_tabular,
     build_d_matrix_from_pedigree,
@@ -21,6 +35,12 @@ from .pedigree import (
     renumber_pedigree,
 )
 from .pipeline import run_matrix_pipeline
+from .provenance import (
+    VERIFIED_PROVENANCE_STATUS,
+    matrix_definition_policy,
+    matrix_fingerprint,
+    pedigree_fingerprint,
+)
 from .single_step import HMatrixBuilder, build_hd_matrix
 
 # Retained as one shared mutable object for legacy callers. New code should pass
@@ -98,6 +118,17 @@ def _add_lambda_reg_argument(command_parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_max_residual_argument(command_parser: argparse.ArgumentParser) -> None:
+    command_parser.add_argument(
+        "--max-residual",
+        "--max_residual",
+        dest="max_residual",
+        type=float,
+        default=DEFAULT_MAX_INVERSE_RESIDUAL,
+        help="Maximum accepted inverse identity residual (default 1e-8)",
+    )
+
+
 def _add_pipeline_output_options(command_parser: argparse.ArgumentParser) -> None:
     command_parser.add_argument(
         "--output-format",
@@ -118,23 +149,42 @@ def _save_built_matrix(matrix, ids, output_path, matrix_kind, metadata) -> None:
 
     save_options = {"matrix_name": matrix_kind}
     if os.path.splitext(os.fspath(output_path))[1].casefold() == ".npz":
-        save_options["metadata"] = metadata
+        serialized_metadata = dict(metadata)
+        serialized_metadata["provenance_status"] = VERIFIED_PROVENANCE_STATUS
+        serialized_metadata["matrix_fingerprint"] = matrix_fingerprint(matrix, ids)
+        save_options["metadata"] = serialized_metadata
     save_matrix(matrix, ids, output_path, **save_options)
+
+
+def _verified_matrix_fingerprint(matrix, ids, metadata, matrix_kind):
+    """Verify a persisted NPZ integrity hash and return the current hash."""
+
+    current_fingerprint = matrix_fingerprint(matrix, ids)
+    stored_fingerprint = metadata.get("matrix_fingerprint")
+    if stored_fingerprint is not None and stored_fingerprint != current_fingerprint:
+        raise ValueError(
+            f"{matrix_kind} 的矩阵内容与 metadata.matrix_fingerprint 不一致"
+        )
+    return current_fingerprint
 
 
 def _load_expected_matrix(path, expected_kind):
     """Load one composed-matrix input and reject labelled type confusion."""
 
-    metadata = load_matrix_metadata(path)
-    stored_kind = metadata.get("matrix_kind") or metadata.get("matrix_name")
-    if stored_kind is not None and stored_kind != expected_kind:
-        raise ValueError(
-            f"输入矩阵类型应为 {expected_kind!r}；NPZ 中保存的是 {stored_kind!r}"
-        )
-    matrix, ids = load_matrix_with_ids(path, matrix_name=expected_kind)
+    artifact = load_relationship_matrix(path, kind=expected_kind)
+    matrix = artifact.matrix
+    ids = artifact.ids
+    current_fingerprint = artifact._assert_matrix_integrity()
     source = {
         "matrix_kind": expected_kind,
-        "metadata": metadata,
+        "metadata": {
+            key: value
+            for key, value in artifact.metadata.items()
+            if key != "matrix_fingerprint"
+        },
+        "provenance_verified": artifact._provenance_verified,
+        "ids": list(ids),
+        "matrix_fingerprint": current_fingerprint,
     }
     return matrix, ids, source
 
@@ -147,6 +197,18 @@ def _register_build_a(subparsers) -> None:
         "--pedigree", required=True, help="Path to pedigree file (ID Sire Dam)"
     )
     _add_output_argument(command_parser)
+
+
+def _register_build_a_inverse(subparsers) -> None:
+    command_parser = subparsers.add_parser(
+        "build_A_inverse",
+        help="Construct an exact pedigree A inverse directly with Henderson's rule",
+    )
+    command_parser.add_argument(
+        "--pedigree", required=True, help="Path to pedigree file (ID Sire Dam)"
+    )
+    _add_output_argument(command_parser)
+    _add_max_residual_argument(command_parser)
 
 
 def _register_build_g(subparsers) -> None:
@@ -203,6 +265,52 @@ def _register_build_g_inverse(subparsers) -> None:
         default=2048,
         help="PLINK marker block size (default 2048)",
     )
+    _add_max_residual_argument(command_parser)
+
+
+def _register_build_dg_inverse(subparsers) -> None:
+    command_parser = subparsers.add_parser(
+        "build_DG_inverse",
+        help="Construct an exact genomic dominance (D_G) inverse from genotypes",
+    )
+    command_parser.add_argument(
+        "--genotype",
+        "--bfile",
+        dest="genotype_source",
+        required=True,
+        help="PLINK binary prefix or genotype CSV",
+    )
+    _add_output_argument(command_parser)
+    command_parser.add_argument(
+        "--bending",
+        type=float,
+        default=0.0,
+        help="Bending/ridge included in D_G (default 0)",
+    )
+    command_parser.add_argument(
+        "--lambda-reg",
+        "--lambda_reg",
+        dest="lambda_reg",
+        type=float,
+        default=0.0,
+        help="Additional diagonal regularization applied for inversion (default 0)",
+    )
+    command_parser.add_argument(
+        "--method",
+        choices=("auto", "cholesky", "woodbury"),
+        default="auto",
+        help=(
+            "Inverse backend; auto uses Woodbury only when total ridge is positive "
+            "and 2*effective_markers < individuals (default auto)"
+        ),
+    )
+    command_parser.add_argument(
+        "--block-size",
+        type=int,
+        default=2048,
+        help="Marker block size for PLINK or CSV input (default 2048)",
+    )
+    _add_max_residual_argument(command_parser)
 
 
 def _register_build_da(subparsers) -> None:
@@ -213,6 +321,41 @@ def _register_build_da(subparsers) -> None:
         "--pedigree", required=True, help="Path to pedigree file (ID Sire Dam)"
     )
     _add_output_argument(command_parser)
+
+
+def _register_build_da_inverse(subparsers) -> None:
+    command_parser = subparsers.add_parser(
+        "build_DA_inverse",
+        help="Construct an exact pedigree D_A inverse with adaptive compression",
+    )
+    command_parser.add_argument(
+        "--pedigree", required=True, help="Path to pedigree file (ID Sire Dam)"
+    )
+    _add_output_argument(command_parser)
+    command_parser.add_argument(
+        "--method",
+        choices=("auto", "cholesky", "full_sib"),
+        default="auto",
+        help=(
+            "Inverse backend; auto uses full-sib compression when "
+            "2*classes < individuals (default auto)"
+        ),
+    )
+    command_parser.add_argument(
+        "--lambda-reg",
+        "--lambda_reg",
+        dest="lambda_reg",
+        type=float,
+        default=0.0,
+        help="Non-negative diagonal regularization (default 0)",
+    )
+    command_parser.add_argument(
+        "--fallback",
+        choices=("raise", "pinv"),
+        default="raise",
+        help="Cholesky failure policy (default raise)",
+    )
+    _add_max_residual_argument(command_parser)
 
 
 def _register_build_h(subparsers) -> None:
@@ -229,10 +372,79 @@ def _register_build_h(subparsers) -> None:
     _add_single_step_options(command_parser)
 
 
+def _add_direct_single_step_inverse_options(
+    command_parser: argparse.ArgumentParser,
+    *,
+    base_prefix: str,
+    genomic_prefix: str,
+) -> None:
+    """Add canonical direct-inverse controls and reusable component inputs."""
+
+    command_parser.add_argument(
+        "--tau", type=float, default=1.0, help="Tau scaling factor (default 1.0)"
+    )
+    command_parser.add_argument(
+        "--omega", type=float, default=1.0, help="Omega weight (default 1.0)"
+    )
+    command_parser.add_argument(
+        f"--{base_prefix}inverse",
+        f"--{base_prefix}-inverse",
+        dest=f"{base_prefix}inverse",
+        default=None,
+        help="Optional precomputed full pedigree-component inverse",
+    )
+    command_parser.add_argument(
+        f"--{genomic_prefix}inverse",
+        f"--{genomic_prefix}-inverse",
+        dest=f"{genomic_prefix}inverse",
+        default=None,
+        help="Optional precomputed genomic-component inverse",
+    )
+    command_parser.add_argument(
+        f"--{base_prefix}22inverse",
+        f"--{base_prefix}22-inverse",
+        dest=f"{base_prefix}22inverse",
+        default=None,
+        help="Optional inverse of the genotyped pedigree principal block",
+    )
+    command_parser.add_argument(
+        "--trust-provided-inverses",
+        action="store_true",
+        help=(
+            "Allow legacy/raw precomputed inverse inputs without verifiable "
+            "source fingerprints"
+        ),
+    )
+    _add_max_residual_argument(command_parser)
+
+
+def _register_build_h_inverse(subparsers) -> None:
+    command_parser = subparsers.add_parser(
+        "build_H_inverse",
+        help="Construct canonical H inverse directly from A and G components",
+    )
+    command_parser.add_argument(
+        "--amatrix", required=True, help="Path to A matrix (.csv/.npy/.npz)"
+    )
+    command_parser.add_argument(
+        "--gmatrix", required=True, help="Path to G matrix (.csv/.npy/.npz)"
+    )
+    _add_output_argument(command_parser)
+    _add_direct_single_step_inverse_options(
+        command_parser,
+        base_prefix="a",
+        genomic_prefix="g",
+    )
+
+
 def _add_build_dg_arguments(command_parser: argparse.ArgumentParser) -> None:
     """Add the shared canonical/legacy genomic-dominance arguments."""
     command_parser.add_argument(
-        "--bfile", required=True, help="PLINK binary prefix (without extension)"
+        "--genotype",
+        "--bfile",
+        dest="bfile",
+        required=True,
+        help="PLINK binary prefix or genotype CSV",
     )
     _add_output_argument(command_parser)
     command_parser.add_argument(
@@ -269,6 +481,25 @@ def _register_build_hd(subparsers) -> None:
     )
     _add_output_argument(command_parser)
     _add_single_step_options(command_parser)
+
+
+def _register_build_hd_inverse(subparsers) -> None:
+    command_parser = subparsers.add_parser(
+        "build_HD_inverse",
+        help="Construct canonical H_D inverse directly from D_A and D_G components",
+    )
+    command_parser.add_argument(
+        "--damatrix", required=True, help="Path to D_A matrix (.csv/.npy/.npz)"
+    )
+    command_parser.add_argument(
+        "--dgmatrix", required=True, help="Path to D_G matrix (.csv/.npy/.npz)"
+    )
+    _add_output_argument(command_parser)
+    _add_direct_single_step_inverse_options(
+        command_parser,
+        base_prefix="da",
+        genomic_prefix="dg",
+    )
 
 
 def _register_build_e(subparsers) -> None:
@@ -308,6 +539,7 @@ def _register_invert(subparsers) -> None:
         default="raise",
         help="Cholesky failure policy (default raise)",
     )
+    _add_max_residual_argument(command_parser)
 
 
 def _register_run_smart(subparsers) -> None:
@@ -384,13 +616,18 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
     registrars = (
         _register_build_a,
+        _register_build_a_inverse,
         _register_build_g,
         _register_build_g_inverse,
+        _register_build_dg_inverse,
         _register_build_da,
+        _register_build_da_inverse,
         _register_build_h,
+        _register_build_h_inverse,
         _register_build_dg,
         _register_build_d,
         _register_build_hd,
+        _register_build_hd_inverse,
         _register_build_e,
         _register_invert,
         _register_run_smart,
@@ -452,21 +689,54 @@ def _run_smart(args: argparse.Namespace) -> None:
 def _handle_build_a(args: argparse.Namespace) -> None:
     pedigree = renumber_pedigree(load_pedigree(args.pedigree))
     matrix, ids = build_a_matrix_tabular(pedigree)
-    _save_built_matrix(matrix, ids, args.out, "A", {"method": "tabular"})
+    _save_built_matrix(
+        matrix,
+        ids,
+        args.out,
+        "A",
+        {
+            "method": "tabular",
+            "definition_policy": matrix_definition_policy("A"),
+            "source_data_fingerprint": pedigree_fingerprint(pedigree),
+        },
+    )
+
+
+def _handle_build_a_inverse(args: argparse.Namespace) -> None:
+    result = build_a_inverse(
+        args.pedigree,
+        max_residual=getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL),
+        output_path=args.out,
+    )
+    diagnostics = result.metadata["direct_diagnostics"]
+    log(
+        "A inverse complete: method=henderson, "
+        f"rank={diagnostics['rank']}, "
+        f"residual_frobenius={diagnostics['residual_frobenius']:.6e}, "
+        f"residual_max={diagnostics['residual_max']:.6e}"
+    )
 
 
 def _handle_build_g(args: argparse.Namespace) -> None:
-    matrix, ids = build_g_matrix_vanraden(args.bfile, bending_val=args.bending)
+    source_provenance: dict[str, str] = {}
+    matrix, ids = build_g_matrix_vanraden(
+        args.bfile,
+        bending_val=args.bending,
+        _source_provenance=source_provenance,
+    )
+    source_metadata = {
+        "method": "VanRaden1",
+        "definition_policy": matrix_definition_policy("G"),
+        "bending_val": float(args.bending),
+        "block_size": 2048,
+    }
+    source_metadata.update(source_provenance)
     _save_built_matrix(
         matrix,
         ids,
         args.out,
         "G",
-        {
-            "method": "VanRaden1",
-            "bending_val": float(args.bending),
-            "block_size": 2048,
-        },
+        source_metadata,
     )
 
 
@@ -477,12 +747,35 @@ def _handle_build_g_inverse(args: argparse.Namespace) -> None:
         block_size=args.block_size,
         inverse_method=args.method,
         lambda_reg=args.lambda_reg,
+        max_residual=getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL),
         output_path=args.out,
     )
     diagnostics = result.diagnostics
     assert diagnostics is not None
     log(
         "G inverse complete: "
+        f"requested={result.metadata['requested_inverse_method']}, "
+        f"selected={diagnostics.method}, rank={diagnostics.rank}, "
+        f"reason={result.metadata['selection_reason']}, "
+        f"residual_frobenius={diagnostics.residual_frobenius:.6e}, "
+        f"residual_max={diagnostics.residual_max:.6e}"
+    )
+
+
+def _handle_build_dg_inverse(args: argparse.Namespace) -> None:
+    result = build_dg_inverse(
+        args.genotype_source,
+        bending_val=args.bending,
+        block_size=args.block_size,
+        inverse_method=args.method,
+        lambda_reg=args.lambda_reg,
+        max_residual=getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL),
+        output_path=args.out,
+    )
+    diagnostics = result.diagnostics
+    assert diagnostics is not None
+    log(
+        "D_G inverse complete: "
         f"requested={result.metadata['requested_inverse_method']}, "
         f"selected={diagnostics.method}, rank={diagnostics.rank}, "
         f"reason={result.metadata['selection_reason']}, "
@@ -499,7 +792,32 @@ def _handle_build_da(args: argparse.Namespace) -> None:
         ids,
         args.out,
         "D_A",
-        {"method": "pedigree_dominance"},
+        {
+            "method": "pedigree_dominance",
+            "definition_policy": matrix_definition_policy("D_A"),
+            "source_data_fingerprint": pedigree_fingerprint(pedigree),
+        },
+    )
+
+
+def _handle_build_da_inverse(args: argparse.Namespace) -> None:
+    result = build_da_inverse(
+        args.pedigree,
+        inverse_method=args.method,
+        lambda_reg=args.lambda_reg,
+        fallback=args.fallback,
+        max_residual=getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL),
+        output_path=args.out,
+    )
+    diagnostics = result.diagnostics
+    assert isinstance(diagnostics, InverseResult)
+    log(
+        "D_A inverse complete: "
+        f"requested={result.metadata['requested_inverse_method']}, "
+        f"selected={result.metadata['selected_inverse_method']}, "
+        f"numerical_method={diagnostics.method}, rank={diagnostics.rank}, "
+        f"residual_frobenius={diagnostics.residual_frobenius:.6e}, "
+        f"residual_max={diagnostics.residual_max:.6e}"
     )
 
 
@@ -519,6 +837,7 @@ def _handle_build_h(args: argparse.Namespace) -> None:
         "H",
         {
             "method": "Martini",
+            "definition_policy": matrix_definition_policy("H"),
             "tau": float(args.tau),
             "omega": float(args.omega),
             "use_float32": bool(args.use_float32),
@@ -528,22 +847,74 @@ def _handle_build_h(args: argparse.Namespace) -> None:
     )
 
 
+def _load_optional_inverse(path, expected_kind):
+    """Load one optional labelled inverse component for direct assembly."""
+
+    if path is None:
+        return None, None
+    return load_relationship_matrix(path, kind=expected_kind), None
+
+
+def _handle_build_h_inverse(args: argparse.Namespace) -> None:
+    additive = load_relationship_matrix(args.amatrix, kind="A")
+    genomic = load_relationship_matrix(args.gmatrix, kind="G")
+    additive_inverse, additive_inverse_ids = _load_optional_inverse(
+        args.ainverse,
+        "A_inverse",
+    )
+    genomic_inverse, genomic_inverse_ids = _load_optional_inverse(
+        args.ginverse,
+        "G_inverse",
+    )
+    subset_inverse, subset_inverse_ids = _load_optional_inverse(
+        args.a22inverse,
+        "A22_inverse",
+    )
+    result = build_h_inverse(
+        additive,
+        genomic,
+        tau=args.tau,
+        omega=args.omega,
+        additive_inverse=additive_inverse,
+        additive_inverse_ids=additive_inverse_ids,
+        genomic_inverse=genomic_inverse,
+        genomic_inverse_ids=genomic_inverse_ids,
+        additive_subset_inverse=subset_inverse,
+        additive_subset_inverse_ids=subset_inverse_ids,
+        trust_provided_inverses=args.trust_provided_inverses,
+        max_residual=getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL),
+        output_path=args.out,
+    )
+    components = result.metadata["component_diagnostics"]
+    log(
+        "H inverse complete: method=canonical_single_step_block_inverse, "
+        f"A={components['base_inverse']['method']}, "
+        f"G={components['genomic_inverse']['method']}, "
+        f"A22={components['base_subset_inverse']['method']}"
+    )
+
+
 def _handle_build_d(args: argparse.Namespace) -> None:
     log(f"Building D_G matrix from: {args.bfile}")
+    source_provenance: dict[str, str] = {}
     matrix, ids = build_d_matrix_vitezica(
         args.bfile,
         bending_val=args.bending,
+        _source_provenance=source_provenance,
     )
+    source_metadata = {
+        "method": "Vitezica",
+        "definition_policy": matrix_definition_policy("D_G"),
+        "bending_val": float(args.bending),
+        "block_size": 2048,
+    }
+    source_metadata.update(source_provenance)
     _save_built_matrix(
         matrix,
         ids,
         args.out,
         "D_G",
-        {
-            "method": "Vitezica",
-            "bending_val": float(args.bending),
-            "block_size": 2048,
-        },
+        source_metadata,
     )
 
 
@@ -571,12 +942,52 @@ def _handle_build_hd(args: argparse.Namespace) -> None:
         "H_D",
         {
             "method": "Martini",
+            "definition_policy": matrix_definition_policy("H_D"),
             "tau": float(args.tau),
             "omega": float(args.omega),
             "use_float32": bool(args.use_float32),
             "lambda_reg": float(args.lambda_reg),
             "sources": {"D_A": pedigree_source, "D_G": genomic_source},
         },
+    )
+
+
+def _handle_build_hd_inverse(args: argparse.Namespace) -> None:
+    pedigree = load_relationship_matrix(args.damatrix, kind="D_A")
+    genomic = load_relationship_matrix(args.dgmatrix, kind="D_G")
+    pedigree_inverse, pedigree_inverse_ids = _load_optional_inverse(
+        args.dainverse,
+        "D_A_inverse",
+    )
+    genomic_inverse, genomic_inverse_ids = _load_optional_inverse(
+        args.dginverse,
+        "D_G_inverse",
+    )
+    subset_inverse, subset_inverse_ids = _load_optional_inverse(
+        args.da22inverse,
+        "D_A22_inverse",
+    )
+    result = build_hd_inverse(
+        pedigree,
+        genomic,
+        tau=args.tau,
+        omega=args.omega,
+        pedigree_inverse=pedigree_inverse,
+        pedigree_inverse_ids=pedigree_inverse_ids,
+        genomic_inverse=genomic_inverse,
+        genomic_inverse_ids=genomic_inverse_ids,
+        pedigree_subset_inverse=subset_inverse,
+        pedigree_subset_inverse_ids=subset_inverse_ids,
+        trust_provided_inverses=args.trust_provided_inverses,
+        max_residual=getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL),
+        output_path=args.out,
+    )
+    components = result.metadata["component_diagnostics"]
+    log(
+        "H_D inverse complete: method=canonical_single_step_block_inverse, "
+        f"D_A={components['base_inverse']['method']}, "
+        f"D_G={components['genomic_inverse']['method']}, "
+        f"D_A22={components['base_subset_inverse']['method']}"
     )
 
 
@@ -587,34 +998,36 @@ def _handle_build_e(args: argparse.Namespace) -> None:
         ids,
         args.out,
         "E",
-        {"method": "Hadamard", "sources": {"G": source}},
+        {
+            "method": "Hadamard",
+            "definition_policy": matrix_definition_policy("E"),
+            "sources": {"G": source},
+        },
     )
 
 
 def _handle_invert(args: argparse.Namespace) -> None:
-    input_metadata = load_matrix_metadata(args.matrix)
-    stored_matrix_name = input_metadata.get("matrix_kind") or input_metadata.get(
-        "matrix_name"
+    residual_tolerance = _validated_max_inverse_residual(
+        getattr(args, "max_residual", DEFAULT_MAX_INVERSE_RESIDUAL)
     )
-    if (
-        args.matrix_name is not None
-        and stored_matrix_name is not None
-        and args.matrix_name != stored_matrix_name
-    ):
-        raise ValueError(
-            f"--matrix-name {args.matrix_name!r} 与输入 NPZ 的矩阵类型 "
-            f"{stored_matrix_name!r} 不一致"
-        )
-    matrix_name = args.matrix_name or stored_matrix_name or "matrix"
-    matrix, ids = load_matrix_with_ids(
-        args.matrix,
-        matrix_name=matrix_name,
-    )
+    source = load_relationship_matrix(args.matrix, kind=args.matrix_name)
+    matrix_name = source.kind
+    matrix = source.matrix
+    ids = source.ids
+    source_fingerprint = source._assert_matrix_integrity()
+    input_metadata = source.metadata if source._provenance_verified else {}
     result = invert_spd(
         matrix,
         lambda_reg=args.lambda_reg,
         fallback=args.fallback,
     )
+    if result.method != "pinv":
+        residual_tolerance = require_inverse_quality(
+            result,
+            matrix.shape[0],
+            residual_tolerance,
+            matrix_name=matrix_name,
+        )
     log(
         f"Inverse complete: method={result.method}, rank={result.rank}, "
         f"lambda_reg={result.lambda_reg:g}, "
@@ -624,9 +1037,16 @@ def _handle_invert(args: argparse.Namespace) -> None:
     output_matrix_name = f"{matrix_name}_inverse"
     metadata = {
         "matrix_kind": output_matrix_name,
+        "provenance_status": VERIFIED_PROVENANCE_STATUS,
         "source": {
             "matrix_kind": matrix_name,
-            "metadata": input_metadata,
+            "metadata": {
+                key: value
+                for key, value in input_metadata.items()
+                if key != "matrix_fingerprint"
+            },
+            "ids": list(ids),
+            "matrix_fingerprint": source_fingerprint,
         },
         "operation": "inverse",
         "inverse_method": result.method,
@@ -636,6 +1056,8 @@ def _handle_invert(args: argparse.Namespace) -> None:
         "lambda_reg": result.lambda_reg,
         "fallback": result.fallback,
         "fallback_used": result.fallback_used,
+        "max_residual": residual_tolerance,
+        "matrix_fingerprint": matrix_fingerprint(result.inverse, ids),
     }
     save_options = {"matrix_name": output_matrix_name}
     if os.path.splitext(os.fspath(args.out))[1].lower() == ".npz":
@@ -664,13 +1086,18 @@ def _dispatch_command(
 ) -> None:
     handlers = {
         "build_A": _handle_build_a,
+        "build_A_inverse": _handle_build_a_inverse,
         "build_G": _handle_build_g,
         "build_G_inverse": _handle_build_g_inverse,
+        "build_DG_inverse": _handle_build_dg_inverse,
         "build_DA": _handle_build_da,
+        "build_DA_inverse": _handle_build_da_inverse,
         "build_H": _handle_build_h,
+        "build_H_inverse": _handle_build_h_inverse,
         "build_DG": _handle_build_d,
         "build_D": _handle_build_d,
         "build_HD": _handle_build_hd,
+        "build_HD_inverse": _handle_build_hd_inverse,
         "build_E": _handle_build_e,
         "invert": _handle_invert,
         "run_all": _handle_run_all,

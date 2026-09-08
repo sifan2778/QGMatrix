@@ -13,6 +13,13 @@ import numpy as np
 import pandas as pd
 
 from ._logging import log
+from .provenance import (
+    UNVERIFIED_PROVENANCE_STATUS,
+    VERIFIED_PROVENANCE_STATUS,
+    artifact_fingerprint,
+    is_sha256_fingerprint,
+    matrix_fingerprint,
+)
 from .validation import normalize_ids, validate_relationship_matrix
 
 _SUPPORTED_SUFFIXES = frozenset({".csv", ".npy", ".npz"})
@@ -25,7 +32,7 @@ def _require_nonempty_string(value: Any, field_name: str) -> str:
 
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} 必须是非空字符串")
-    return value
+    return value.strip()
 
 
 def _resolve_format(path: str) -> tuple[Path, str]:
@@ -124,7 +131,59 @@ def _load_npy(matrix_path: Path, matrix_name: str) -> tuple[np.ndarray, list[str
     return validate_relationship_matrix(matrix, ids, matrix_name=matrix_name)
 
 
-def _load_npz(matrix_path: Path, matrix_name: str) -> tuple[np.ndarray, list[str]]:
+def _metadata_from_npz_archive(archive: Any) -> dict[str, Any]:
+    """Decode and validate metadata from an already-open NPZ archive."""
+
+    if "metadata" not in archive.files:
+        return {}
+    serialized = archive["metadata"]
+    if serialized.ndim != 0:
+        raise ValueError("NPZ metadata 必须是 JSON 字符串标量")
+    try:
+        metadata = json.loads(str(serialized.item()))
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("NPZ metadata 不是有效的 JSON") from exc
+    if not isinstance(metadata, dict):
+        raise ValueError("NPZ metadata 的 JSON 顶层必须是对象")
+    if metadata.get("format") != _NPZ_FORMAT:
+        raise ValueError("NPZ metadata 的 format 不是 HPmatrix")
+    format_version = metadata.get("format_version")
+    if (
+        isinstance(format_version, bool)
+        or not isinstance(format_version, int)
+        or format_version != _NPZ_FORMAT_VERSION
+    ):
+        raise ValueError(
+            f"不支持的 HPmatrix NPZ metadata format_version: {format_version!r}"
+        )
+    matrix_name = metadata.get("matrix_name")
+    matrix_kind = metadata.get("matrix_kind")
+    if "matrix_name" in metadata:
+        matrix_name = _require_nonempty_string(
+            matrix_name, "NPZ metadata 中的 matrix_name"
+        )
+    if "matrix_kind" in metadata:
+        matrix_kind = _require_nonempty_string(
+            matrix_kind, "NPZ metadata 中的 matrix_kind"
+        )
+    if (
+        matrix_name is not None
+        and matrix_kind is not None
+        and matrix_name != matrix_kind
+    ):
+        raise ValueError(
+            "NPZ metadata 中的 matrix_name 与 matrix_kind 相互矛盾: "
+            f"{matrix_name!r} != {matrix_kind!r}"
+        )
+    return metadata
+
+
+def _load_npz_bundle(
+    matrix_path: Path,
+    matrix_name: str,
+) -> tuple[np.ndarray, list[str], dict[str, Any], str]:
+    """Read matrix, IDs, and metadata atomically from one archive handle."""
+
     log(f"Loading {matrix_name} from NPZ: {matrix_path}")
     with np.load(matrix_path, allow_pickle=False) as archive:
         missing = {"matrix", "ids"}.difference(archive.files)
@@ -133,7 +192,37 @@ def _load_npz(matrix_path: Path, matrix_name: str) -> tuple[np.ndarray, list[str
             raise ValueError(f"{matrix_name} 的 NPZ 输入缺少必需数组: {missing_text}")
         matrix = archive["matrix"]
         ids = _ids_array_to_list(archive["ids"], matrix_name)
-    return validate_relationship_matrix(matrix, ids, matrix_name=matrix_name)
+        metadata = _metadata_from_npz_archive(archive)
+    matrix, normalized_ids = validate_relationship_matrix(
+        matrix,
+        ids,
+        matrix_name=matrix_name,
+    )
+    current_matrix_fingerprint = matrix_fingerprint(matrix, normalized_ids)
+    recorded_matrix_fingerprint = metadata.get("matrix_fingerprint")
+    if (
+        recorded_matrix_fingerprint is not None
+        and recorded_matrix_fingerprint != current_matrix_fingerprint
+    ):
+        raise ValueError("NPZ matrix_fingerprint 与矩阵或 IDs 不一致")
+    recorded_artifact_fingerprint = metadata.get("artifact_fingerprint")
+    if recorded_artifact_fingerprint is not None:
+        if recorded_matrix_fingerprint is None:
+            raise ValueError("NPZ 含 artifact_fingerprint 但缺少 matrix_fingerprint")
+        stored_kind = metadata.get("matrix_kind") or metadata.get("matrix_name")
+        expected_artifact_fingerprint = artifact_fingerprint(
+            recorded_matrix_fingerprint,
+            stored_kind or matrix_name,
+            metadata,
+        )
+        if recorded_artifact_fingerprint != expected_artifact_fingerprint:
+            raise ValueError("NPZ artifact_fingerprint 与矩阵、类型或 metadata 不一致")
+    return matrix, normalized_ids, metadata, current_matrix_fingerprint
+
+
+def _load_npz(matrix_path: Path, matrix_name: str) -> tuple[np.ndarray, list[str]]:
+    matrix, ids, _, _ = _load_npz_bundle(matrix_path, matrix_name)
+    return matrix, ids
 
 
 def _load_csv(matrix_path: Path, matrix_name: str) -> tuple[np.ndarray, list[str]]:
@@ -184,86 +273,132 @@ def load_matrix_with_ids(
 
 
 def load_matrix_metadata(path: str) -> dict[str, Any]:
-    """Load JSON metadata from an HPmatrix NPZ, or return an empty mapping.
+    """Inspect raw JSON metadata from an HPmatrix NPZ, or return an empty mapping.
 
     CSV and NPY deliberately carry no embedded metadata.  An NPZ produced by
     older or third-party code may also omit it; malformed metadata is rejected
     rather than silently ignored.
+
+    This lightweight inspector intentionally does not read or hash the dense
+    matrix, so it does not authenticate ``matrix_fingerprint`` or the artifact
+    envelope.  Use :func:`hpmatrix.api.load_relationship_matrix` before relying
+    on provenance or numerical contents.
     """
 
     matrix_path, suffix = _resolve_format(path)
     if suffix != ".npz":
         return {}
     with np.load(matrix_path, allow_pickle=False) as archive:
-        if "metadata" not in archive.files:
-            return {}
-        serialized = archive["metadata"]
-        if serialized.ndim != 0:
-            raise ValueError("NPZ metadata 必须是 JSON 字符串标量")
-        try:
-            metadata = json.loads(str(serialized.item()))
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise ValueError("NPZ metadata 不是有效的 JSON") from exc
-    if not isinstance(metadata, dict):
-        raise ValueError("NPZ metadata 的 JSON 顶层必须是对象")
-    if metadata.get("format") != _NPZ_FORMAT:
-        raise ValueError("NPZ metadata 的 format 不是 HPmatrix")
-    format_version = metadata.get("format_version")
-    if (
-        isinstance(format_version, bool)
-        or not isinstance(format_version, int)
-        or format_version != _NPZ_FORMAT_VERSION
-    ):
-        raise ValueError(
-            f"不支持的 HPmatrix NPZ metadata format_version: {format_version!r}"
-        )
-    matrix_name = metadata.get("matrix_name")
-    matrix_kind = metadata.get("matrix_kind")
-    if "matrix_name" in metadata:
-        matrix_name = _require_nonempty_string(
-            matrix_name, "NPZ metadata 中的 matrix_name"
-        )
-    if "matrix_kind" in metadata:
-        matrix_kind = _require_nonempty_string(
-            matrix_kind, "NPZ metadata 中的 matrix_kind"
-        )
-    if (
-        matrix_name is not None
-        and matrix_kind is not None
-        and matrix_name != matrix_kind
-    ):
-        raise ValueError(
-            "NPZ metadata 中的 matrix_name 与 matrix_kind 相互矛盾: "
-            f"{matrix_name!r} != {matrix_kind!r}"
-        )
-    return metadata
+        return _metadata_from_npz_archive(archive)
 
 
-def save_matrix(
+def load_matrix_bundle(
+    path: str,
+    matrix_name: str = "matrix",
+) -> tuple[np.ndarray, list[str], dict[str, Any]]:
+    """Load matrix, IDs, and metadata without reopening an NPZ path."""
+
+    matrix_path, suffix = _resolve_format(path)
+    if suffix == ".npz":
+        matrix, ids, metadata, _ = _load_npz_bundle(matrix_path, matrix_name)
+        return matrix, ids, metadata
+    matrix, ids = load_matrix_with_ids(path, matrix_name=matrix_name)
+    return matrix, ids, {}
+
+
+def _load_prevalidated_matrix_bundle(
+    path: str,
+    matrix_name: str = "matrix",
+) -> tuple[np.ndarray, list[str], dict[str, Any], str]:
+    """Load once and return the matrix identity produced during validation.
+
+    The high-level artifact API uses this private path to avoid validating and
+    hashing a dense NPZ matrix repeatedly after :func:`_load_npz_bundle` has
+    already established both properties.
+    """
+
+    matrix_path, suffix = _resolve_format(path)
+    if suffix == ".npz":
+        return _load_npz_bundle(matrix_path, matrix_name)
+    matrix, ids = load_matrix_with_ids(path, matrix_name=matrix_name)
+    return matrix, ids, {}, matrix_fingerprint(matrix, ids)
+
+
+def _save_matrix_with_status(
     matrix: np.ndarray,
     ids: Sequence[Any],
     filename: str,
     *,
     matrix_name: str = "matrix",
     metadata: Mapping[str, Any] | None = None,
+    provenance_status: str,
+    validated_fingerprint: str | None = None,
 ) -> None:
-    """Save a validated matrix as CSV, NPY plus sidecar, or self-contained NPZ.
+    """Internal serializer with an explicit caller-established trust status.
 
     ``metadata`` is embedded as JSON only for NPZ output. Passing it for a
     legacy CSV or NPY output raises instead of silently discarding information.
     """
 
     matrix_path, suffix = _resolve_format(filename)
+    matrix_name = _require_nonempty_string(matrix_name, "matrix_name")
+    if metadata is not None and not isinstance(metadata, Mapping):
+        raise TypeError("metadata 必须是映射或 None")
     if metadata is not None and suffix != ".npz":
         raise ValueError("metadata 仅支持自包含的 NPZ 格式")
-    serialized_metadata = (
-        _serialize_metadata(metadata, matrix_name) if suffix == ".npz" else None
-    )
 
     id_values = _ids_sequence_to_list(ids, matrix_name)
-    matrix, normalized_ids = validate_relationship_matrix(
-        matrix, id_values, matrix_name=matrix_name
-    )
+    if validated_fingerprint is None:
+        matrix, normalized_ids = validate_relationship_matrix(
+            matrix, id_values, matrix_name=matrix_name
+        )
+        actual_matrix_fingerprint = matrix_fingerprint(matrix, normalized_ids)
+    else:
+        if not is_sha256_fingerprint(validated_fingerprint):
+            raise ValueError("validated_fingerprint 必须是规范 sha256 指纹")
+        # This route is private and is only called immediately after the
+        # RelationshipMatrix integrity seal recomputes the supplied identity.
+        # Retain inexpensive structural checks without another O(n^2) scan.
+        matrix = np.asarray(matrix)
+        normalized_ids = id_values
+        if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+            raise ValueError(f"{matrix_name} 必须是方阵；当前形状为 {matrix.shape}")
+        if matrix.shape[0] != len(normalized_ids):
+            raise ValueError(
+                f"{matrix_name} 的 ID 数量 ({len(normalized_ids)}) 与矩阵阶数 "
+                f"({matrix.shape[0]}) 不一致"
+            )
+        actual_matrix_fingerprint = validated_fingerprint
+    serialized_metadata = None
+    if suffix == ".npz":
+        metadata_payload = dict(metadata or {})
+        metadata_payload["provenance_status"] = provenance_status
+        recorded_matrix_fingerprint = metadata_payload.get("matrix_fingerprint")
+        if (
+            recorded_matrix_fingerprint is not None
+            and recorded_matrix_fingerprint != actual_matrix_fingerprint
+        ):
+            raise ValueError("metadata.matrix_fingerprint 与待保存矩阵内容不一致")
+        metadata_payload["matrix_fingerprint"] = actual_matrix_fingerprint
+        # Hash the exact JSON-normalized values that will be read back.  JSON
+        # turns tuples into lists, so hashing the pre-serialization Python
+        # object would make a package-written archive fail its own verifier.
+        normalized_metadata = json.loads(
+            _serialize_metadata(metadata_payload, matrix_name)
+        )
+        actual_artifact_fingerprint = artifact_fingerprint(
+            actual_matrix_fingerprint,
+            matrix_name,
+            normalized_metadata,
+        )
+        recorded_artifact_fingerprint = normalized_metadata.get("artifact_fingerprint")
+        if (
+            recorded_artifact_fingerprint is not None
+            and recorded_artifact_fingerprint != actual_artifact_fingerprint
+        ):
+            raise ValueError("metadata.artifact_fingerprint 与待保存产物内容不一致")
+        normalized_metadata["artifact_fingerprint"] = actual_artifact_fingerprint
+        serialized_metadata = _serialize_metadata(normalized_metadata, matrix_name)
 
     if suffix == ".npy":
         log(f"Saving matrix to NPY: {matrix_path}")
@@ -294,4 +429,79 @@ def save_matrix(
     )
 
 
-__all__ = ["load_matrix_metadata", "load_matrix_with_ids", "save_matrix"]
+def save_matrix(
+    matrix: np.ndarray,
+    ids: Sequence[Any],
+    filename: str,
+    *,
+    matrix_name: str = "matrix",
+    metadata: Mapping[str, Any] | None = None,
+) -> None:
+    """Save a matrix; low-level caller provenance remains explicitly unverified."""
+
+    _save_matrix_with_status(
+        matrix,
+        ids,
+        filename,
+        matrix_name=matrix_name,
+        metadata=metadata,
+        provenance_status=UNVERIFIED_PROVENANCE_STATUS,
+    )
+
+
+def _save_verified_matrix(
+    matrix: np.ndarray,
+    ids: Sequence[Any],
+    filename: str,
+    *,
+    matrix_name: str = "matrix",
+    metadata: Mapping[str, Any] | None = None,
+    _validated_fingerprint: str | None = None,
+) -> None:
+    """Save an artifact already certified by a package builder/inverse path."""
+
+    _save_matrix_with_status(
+        matrix,
+        ids,
+        filename,
+        matrix_name=matrix_name,
+        metadata=metadata,
+        provenance_status=VERIFIED_PROVENANCE_STATUS,
+        validated_fingerprint=_validated_fingerprint,
+    )
+
+
+def _save_prevalidated_matrix(
+    matrix: np.ndarray,
+    ids: Sequence[Any],
+    filename: str,
+    *,
+    matrix_name: str,
+    metadata: Mapping[str, Any] | None,
+    provenance_status: str,
+    matrix_identity: str,
+) -> None:
+    """Persist a just-verified RelationshipMatrix without a redundant scan."""
+
+    if provenance_status not in {
+        VERIFIED_PROVENANCE_STATUS,
+        UNVERIFIED_PROVENANCE_STATUS,
+    }:
+        raise ValueError("provenance_status 无效")
+    _save_matrix_with_status(
+        matrix,
+        ids,
+        filename,
+        matrix_name=matrix_name,
+        metadata=metadata,
+        provenance_status=provenance_status,
+        validated_fingerprint=matrix_identity,
+    )
+
+
+__all__ = [
+    "load_matrix_bundle",
+    "load_matrix_metadata",
+    "load_matrix_with_ids",
+    "save_matrix",
+]

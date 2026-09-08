@@ -9,7 +9,7 @@ import pytest
 import matrix_inverse as legacy_linalg
 from hpmatrix import linalg
 
-PUBLIC_FUNCTIONS = (
+LEGACY_PUBLIC_FUNCTIONS = (
     "InverseResult",
     "invert_spd",
     "safe_inv_spd",
@@ -20,6 +20,21 @@ PUBLIC_FUNCTIONS = (
     "relative_residual",
     "solution_error",
     "run_self_check",
+)
+
+PUBLIC_FUNCTIONS = (
+    "InverseResult",
+    "DEFAULT_MAX_INVERSE_RESIDUAL",
+    "invert_spd",
+    "safe_inv_spd",
+    "cg_solve",
+    "pcg_solve",
+    "jacobi_precond_from_diag",
+    "residual_metrics",
+    "relative_residual",
+    "solution_error",
+    "run_self_check",
+    "require_inverse_quality",
 )
 
 
@@ -78,6 +93,28 @@ def test_explicit_pinv_fallback_reports_rank_and_moore_penrose_solution():
     )
 
 
+def test_pinv_fallback_rebuilds_symmetrized_target_after_in_place_failure():
+    matrix = np.array([[1.0, 1.0 + 4e-11], [1.0 - 4e-11, 1.0]])
+    original = matrix.copy()
+
+    result = linalg.invert_spd(
+        matrix,
+        fallback="pinv",
+        symmetry_tol=1e-10,
+    )
+
+    symmetric_target = (matrix + matrix.T) * 0.5
+    assert result.method == "pinv"
+    assert result.rank == 1
+    np.testing.assert_array_equal(matrix, original)
+    np.testing.assert_allclose(
+        result.inverse,
+        np.linalg.pinv(symmetric_target),
+        rtol=1e-14,
+        atol=1e-14,
+    )
+
+
 def test_explicit_pinv_reuses_decomposition_rank(monkeypatch):
     singular = np.array([[1.0, 1.0], [1.0, 1.0]])
 
@@ -104,6 +141,92 @@ def test_inverse_residuals_do_not_allocate_a_dense_identity(monkeypatch):
 
     assert frobenius < 1e-14
     assert maximum < 1e-14
+
+
+def test_cholesky_inverse_reuses_a_fortran_identity_rhs(monkeypatch):
+    """The dense solve should not retain a second n-by-n RHS allocation."""
+
+    original = linalg.scipy.linalg.cho_solve
+    observed = {}
+
+    def inspect_rhs(factor_and_lower, rhs, **kwargs):
+        observed["fortran_contiguous"] = rhs.flags.f_contiguous
+        observed["overwrite_b"] = kwargs.get("overwrite_b")
+        result = original(factor_and_lower, rhs, **kwargs)
+        observed["shares_memory"] = np.shares_memory(result, rhs)
+        return result
+
+    monkeypatch.setattr(linalg.scipy.linalg, "cho_solve", inspect_rhs)
+    result = linalg.invert_spd(np.array([[2.0, 0.25], [0.25, 1.5]]))
+
+    assert observed == {
+        "fortran_contiguous": True,
+        "overwrite_b": True,
+        "shares_memory": True,
+    }
+    np.testing.assert_allclose(
+        np.array([[2.0, 0.25], [0.25, 1.5]]) @ result.inverse,
+        np.eye(2),
+        atol=1e-14,
+    )
+
+
+def test_strict_cholesky_reuses_its_fortran_work_buffer_as_factor(monkeypatch):
+    original = linalg.scipy.linalg.cho_factor
+    observed = {}
+
+    def inspect_factor(target, **kwargs):
+        observed["fortran_contiguous"] = target.flags.f_contiguous
+        observed["overwrite_a"] = kwargs.get("overwrite_a")
+        factor, lower = original(target, **kwargs)
+        observed["shares_memory"] = np.shares_memory(factor, target)
+        return factor, lower
+
+    monkeypatch.setattr(linalg.scipy.linalg, "cho_factor", inspect_factor)
+    source = np.array([[2.0, 0.25], [0.25, 1.5]])
+
+    result = linalg.invert_spd(source)
+
+    assert observed == {
+        "fortran_contiguous": True,
+        "overwrite_a": True,
+        "shares_memory": True,
+    }
+    np.testing.assert_allclose(source @ result.inverse, np.eye(2), atol=1e-14)
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "kwargs"),
+    [
+        (linalg.invert_spd, {"fallback": "pinv"}),
+        (linalg.safe_inv_spd, {"lambda_reg": 0.0}),
+    ],
+)
+def test_cholesky_success_reuses_work_buffer_when_pinv_fallback_is_allowed(
+    monkeypatch,
+    entrypoint,
+    kwargs,
+):
+    original = linalg.scipy.linalg.cho_factor
+    observed = {}
+
+    def inspect_factor(target, **factor_kwargs):
+        factor, lower = original(target, **factor_kwargs)
+        observed["overwrite_a"] = factor_kwargs.get("overwrite_a")
+        observed["shares_memory"] = np.shares_memory(factor, target)
+        return factor, lower
+
+    monkeypatch.setattr(linalg.scipy.linalg, "cho_factor", inspect_factor)
+
+    result = entrypoint(np.array([[2.0, 0.25], [0.25, 1.5]]), **kwargs)
+    inverse = result.inverse if isinstance(result, linalg.InverseResult) else result
+
+    assert observed == {"overwrite_a": True, "shares_memory": True}
+    np.testing.assert_allclose(
+        np.array([[2.0, 0.25], [0.25, 1.5]]) @ inverse,
+        np.eye(2),
+        atol=1e-14,
+    )
 
 
 def test_legacy_inverse_keeps_ndarray_and_explicitly_uses_pinv_fallback():
@@ -398,9 +521,9 @@ def test_iterative_solver_recomputes_true_residual_before_return(solver):
 
 
 def test_legacy_module_reexports_package_functions():
-    assert tuple(legacy_linalg.__all__) == PUBLIC_FUNCTIONS
+    assert tuple(legacy_linalg.__all__) == LEGACY_PUBLIC_FUNCTIONS
     assert tuple(linalg.__all__) == PUBLIC_FUNCTIONS
-    for name in PUBLIC_FUNCTIONS:
+    for name in LEGACY_PUBLIC_FUNCTIONS:
         assert getattr(legacy_linalg, name) is getattr(linalg, name)
 
 

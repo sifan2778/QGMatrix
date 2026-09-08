@@ -7,6 +7,7 @@ import hpmatrix
 import hpmatrix.api as api
 import hpmatrix.genomic as genomic
 import hpmatrix.genomic_inverse as genomic_inverse
+from hpmatrix.provenance import is_sha256_fingerprint, matrix_definition_policy
 
 WOODBURY_GENOTYPES = np.array(
     [
@@ -103,6 +104,60 @@ def test_package_exports_genomic_inverse_api():
     assert hpmatrix.build_g_inverse is api.build_g_inverse
     assert hpmatrix.build_g_inverse_vanraden is genomic_inverse.build_g_inverse_vanraden
     assert hpmatrix.select_g_inverse_method is genomic_inverse.select_g_inverse_method
+    assert hpmatrix.DEFAULT_MAX_INVERSE_RESIDUAL == 1e-8
+
+
+def test_woodbury_residual_quality_gate_rejects_an_unreliable_inverse(fake_bed):
+    rng = np.random.default_rng(20260908)
+    markers = rng.integers(0, 3, size=(80, 12)).astype(np.float64)
+    fake_bed["ill-conditioned"] = (markers, [f"animal-{i}" for i in range(80)])
+
+    with pytest.raises(np.linalg.LinAlgError, match="residual quality gate"):
+        genomic_inverse.build_g_inverse_vanraden(
+            "ill-conditioned",
+            bending_val=1e-14,
+            inverse_method="woodbury",
+        )
+
+    accepted = genomic_inverse.build_g_inverse_vanraden(
+        "ill-conditioned",
+        bending_val=1e-14,
+        inverse_method="woodbury",
+        max_residual=1.0,
+    )
+    assert accepted.diagnostics.residual_max > 1e-8
+    assert accepted.max_residual == 1.0
+
+
+def test_factor_identity_is_stable_across_builder_and_block_sizes(fake_bed):
+    fake_bed["geno"] = (WOODBURY_GENOTYPES, WOODBURY_IDS)
+    provenance_one = {}
+    provenance_many = {}
+
+    genomic.build_g_matrix_vanraden(
+        "geno",
+        bending_val=0.07,
+        block_size=1,
+        _source_provenance=provenance_one,
+    )
+    genomic.build_g_matrix_vanraden(
+        "geno",
+        bending_val=0.07,
+        block_size=20,
+        _source_provenance=provenance_many,
+    )
+    inverse = genomic_inverse.build_g_inverse_vanraden(
+        "geno",
+        bending_val=0.07,
+        block_size=2,
+        inverse_method="woodbury",
+    )
+
+    assert (
+        provenance_one["source_factor_fingerprint"]
+        == provenance_many["source_factor_fingerprint"]
+        == inverse.source_factor_fingerprint
+    )
 
 
 @pytest.mark.parametrize("block_size", [1, 2, 20])
@@ -432,7 +487,10 @@ def test_public_builder_preserves_selection_and_source_metadata(fake_bed):
     assert artifact.metadata["dense_output_bytes"] == len(WOODBURY_IDS) ** 2 * 8
     source = artifact.metadata["source"]
     assert source["matrix_kind"] == "G"
-    assert source["metadata"] == {
+    source_metadata = dict(source["metadata"])
+    assert source_metadata.pop("definition_policy") == matrix_definition_policy("G")
+    assert is_sha256_fingerprint(source_metadata.pop("source_factor_fingerprint"))
+    assert source_metadata == {
         "method": "VanRaden1",
         "bending_val": 0.07,
         "block_size": 2,
@@ -475,7 +533,8 @@ def test_public_g_inverse_can_be_saved_and_reloaded_in_every_format(
         assert restored.metadata["source"]["metadata"]["bending_val"] == 0.07
     else:
         assert restored.diagnostics is None
-        assert restored.metadata == {}
+        assert set(restored.metadata) == {"matrix_fingerprint"}
+        assert restored.metadata["matrix_fingerprint"].startswith("sha256:")
 
 
 def test_missing_plink_dependency_remains_a_catchable_import_error(monkeypatch):

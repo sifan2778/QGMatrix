@@ -6,6 +6,9 @@ import pytest
 
 import hpmatrix
 import hpmatrix.api as api
+import hpmatrix.genomic as genomic
+import hpmatrix.io as matrix_io
+from hpmatrix.provenance import artifact_fingerprint
 
 
 def _pedigree():
@@ -94,11 +97,11 @@ def test_g_and_dg_wrappers_forward_options_and_can_write(monkeypatch, tmp_path):
     ids = ["001", "NA"]
     calls = []
 
-    def build_g(prefix, bending_val, block_size):
+    def build_g(prefix, bending_val, block_size, *, _source_provenance=None):
         calls.append(("G", prefix, bending_val, block_size))
         return matrix, ids
 
-    def build_dg(source, block_size, bending_val):
+    def build_dg(source, block_size, bending_val, *, _source_provenance=None):
         calls.append(("D_G", source, bending_val, block_size))
         return matrix, ids
 
@@ -126,6 +129,20 @@ def test_g_and_dg_wrappers_forward_options_and_can_write(monkeypatch, tmp_path):
     assert dominance.kind == "D_G"
     assert api.load_relationship_matrix(tmp_path / "G.npz").kind == "G"
     assert api.load_relationship_matrix(tmp_path / "DG.npz").kind == "D_G"
+
+
+def test_genotype_source_change_during_construction_is_rejected(monkeypatch, tmp_path):
+    genotype = tmp_path / "genotypes.csv"
+    genotype.write_text("ID,m1\na,0\n", encoding="utf-8")
+
+    def build_dg(_source, _bending):
+        genotype.write_text("ID,m1,m2\na,0,2\n", encoding="utf-8")
+        return np.eye(1), ["a"], f"sha256:{'0' * 64}"
+
+    monkeypatch.setattr(genomic, "_build_d_matrix_from_csv", build_dg)
+
+    with pytest.raises(RuntimeError, match="构建期间发生变化"):
+        genomic.build_d_matrix_vitezica(str(genotype))
 
 
 @pytest.mark.parametrize("kind", ["A", "D_A", "G", "D_G", "E", "H", "H_D"])
@@ -171,11 +188,142 @@ def test_inverse_preserves_ids_diagnostics_and_npz_metadata(tmp_path):
     with np.load(path, allow_pickle=False) as archive:
         metadata = json.loads(str(archive["metadata"].item()))
     assert metadata["matrix_kind"] == "G_inverse"
-    assert metadata["source"] == {
-        "matrix_kind": "G",
-        "metadata": {"bending_val": 0.01, "block_size": 2048},
+    assert metadata["source"]["matrix_kind"] == "G"
+    assert metadata["source"]["metadata"] == {
+        "bending_val": 0.01,
+        "block_size": 2048,
     }
+    assert metadata["source"]["matrix_fingerprint"].startswith("sha256:")
     assert metadata["inverse_method"] == "cholesky"
+
+
+def test_npz_matrix_fingerprint_detects_content_tampering(tmp_path):
+    path = tmp_path / "G.npz"
+    api.RelationshipMatrix(
+        np.array([[1.2, 0.1], [0.1, 1.1]]),
+        ["a", "b"],
+        kind="G",
+    ).save(path)
+    with np.load(path, allow_pickle=False) as archive:
+        matrix = archive["matrix"].copy()
+        ids = archive["ids"].copy()
+        metadata = archive["metadata"].copy()
+    matrix[0, 0] += 0.1
+    with path.open("wb") as archive_file:
+        np.savez(
+            archive_file,
+            matrix=matrix,
+            ids=ids,
+            metadata=metadata,
+        )
+
+    with pytest.raises(ValueError, match="matrix_fingerprint.*不一致"):
+        api.load_relationship_matrix(path)
+
+
+def test_relationship_npz_load_hashes_the_dense_matrix_only_once(monkeypatch, tmp_path):
+    path = tmp_path / "G.npz"
+    api.RelationshipMatrix(np.eye(3), ["a", "b", "c"], kind="G").save(path)
+    original = matrix_io.matrix_fingerprint
+    calls = []
+
+    def counted_fingerprint(matrix, ids, **kwargs):
+        calls.append(matrix.shape)
+        return original(matrix, ids, **kwargs)
+
+    monkeypatch.setattr(matrix_io, "matrix_fingerprint", counted_fingerprint)
+    monkeypatch.setattr(
+        api,
+        "matrix_fingerprint",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("high-level loader must reuse the verified IO identity")
+        ),
+    )
+
+    restored = api.load_relationship_matrix(path)
+
+    assert restored.kind == "G"
+    assert calls == [(3, 3)]
+
+
+def test_relationship_save_reuses_its_just_verified_dense_identity(
+    monkeypatch, tmp_path
+):
+    artifact = api.RelationshipMatrix(np.eye(3), ["a", "b", "c"], kind="G")
+    original = api.matrix_fingerprint
+    calls = []
+
+    def counted_fingerprint(matrix, ids, **kwargs):
+        calls.append(matrix.shape)
+        return original(matrix, ids, **kwargs)
+
+    monkeypatch.setattr(api, "matrix_fingerprint", counted_fingerprint)
+    monkeypatch.setattr(
+        matrix_io,
+        "matrix_fingerprint",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("serializer must reuse the integrity-seal identity")
+        ),
+    )
+
+    artifact.save(tmp_path / "G.npz")
+
+    assert calls == [(3, 3)]
+
+
+def test_expensive_build_and_inverse_reject_output_format_before_numerics(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        api,
+        "build_g_matrix_vanraden",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("unsupported output must fail before G construction")
+        ),
+    )
+    with pytest.raises(ValueError, match="不支持的矩阵文件格式"):
+        api.build_g("missing", output_path=tmp_path / "G.txt")
+
+    source = api.RelationshipMatrix(np.eye(2), ["a", "b"], kind="A")
+    monkeypatch.setattr(
+        api,
+        "invert_spd",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("unsupported output must fail before factorization")
+        ),
+    )
+    with pytest.raises(ValueError, match="不支持的矩阵文件格式"):
+        source.inverse(output_path=tmp_path / "A_inverse.txt")
+
+
+@pytest.mark.parametrize("rank", [1.9, 1])
+def test_npz_exact_inverse_rejects_invalid_rank_diagnostics(tmp_path, rank):
+    path = tmp_path / "G_inverse.npz"
+    api.RelationshipMatrix(
+        np.array([[1.2, 0.1], [0.1, 1.1]]),
+        ["a", "b"],
+        kind="G",
+    ).inverse(output_path=path)
+    with np.load(path, allow_pickle=False) as archive:
+        matrix = archive["matrix"].copy()
+        ids = archive["ids"].copy()
+        metadata = json.loads(str(archive["metadata"].item()))
+    metadata["rank"] = rank
+    metadata["artifact_fingerprint"] = artifact_fingerprint(
+        metadata["matrix_fingerprint"],
+        metadata["matrix_kind"],
+        metadata,
+    )
+    with path.open("wb") as archive_file:
+        np.savez(
+            archive_file,
+            matrix=matrix,
+            ids=ids,
+            metadata=np.asarray(json.dumps(metadata), dtype=np.str_),
+        )
+
+    with pytest.raises(ValueError, match="rank"):
+        api.load_relationship_matrix(path)
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".npy", ".npz"])
@@ -239,6 +387,23 @@ def test_raw_matrix_inputs_require_ids_and_legacy_tuples_remain_convenient():
 def test_relationship_matrix_rejects_empty_kind():
     with pytest.raises(ValueError, match="kind 必须是非空字符串"):
         api.RelationshipMatrix(np.eye(1), ["a"], kind="  ")
+
+
+def test_relationship_matrix_integrity_seal_covers_kind_and_nested_metadata(tmp_path):
+    metadata_mutated = api.RelationshipMatrix(
+        np.eye(1),
+        ["a"],
+        kind="G",
+        metadata={"source": {"method": "VanRaden1"}},
+    )
+    metadata_mutated.metadata["source"]["method"] = "forged"
+    with pytest.raises(ValueError, match="changed after"):
+        metadata_mutated.save(tmp_path / "metadata-mutated.npz")
+
+    kind_mutated = api.RelationshipMatrix(np.eye(1), ["a"], kind="G")
+    kind_mutated.kind = "A"
+    with pytest.raises(ValueError, match="changed after"):
+        kind_mutated.save(tmp_path / "kind-mutated.npz")
 
 
 def test_npz_kind_cannot_be_silently_relabelled(tmp_path):

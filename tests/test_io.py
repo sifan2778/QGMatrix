@@ -5,6 +5,13 @@ import pytest
 
 from hpmatrix import io as matrix_io
 from hpmatrix import load_matrix_metadata, load_matrix_with_ids, save_matrix
+from hpmatrix.api import load_relationship_matrix
+from hpmatrix.provenance import (
+    UNVERIFIED_PROVENANCE_STATUS,
+    VERIFIED_PROVENANCE_STATUS,
+    is_sha256_fingerprint,
+    matrix_fingerprint,
+)
 
 
 def test_npy_matrix_and_ids_round_trip(tmp_path):
@@ -58,7 +65,19 @@ def test_npz_matrix_ids_and_metadata_round_trip(tmp_path):
         assert set(archive.files) == {"matrix", "ids", "metadata"}
         assert archive["ids"].tolist() == ids
         metadata = json.loads(archive["metadata"].item())
-    assert metadata == {
+    assert is_sha256_fingerprint(metadata["matrix_fingerprint"])
+    assert is_sha256_fingerprint(metadata["artifact_fingerprint"])
+    assert metadata["provenance_status"] == UNVERIFIED_PROVENANCE_STATUS
+    assert {
+        key: value
+        for key, value in metadata.items()
+        if key
+        not in {
+            "artifact_fingerprint",
+            "matrix_fingerprint",
+            "provenance_status",
+        }
+    } == {
         "format": "HPmatrix",
         "format_version": 1,
         "marker_count": 42,
@@ -67,6 +86,59 @@ def test_npz_matrix_ids_and_metadata_round_trip(tmp_path):
         "method": "VanRaden-1",
     }
     assert load_matrix_metadata(str(matrix_path)) == metadata
+
+
+def test_matrix_fingerprint_preserves_integer_precision_and_dtype():
+    ids = ["a", "b"]
+    integer_matrix = np.diag(np.array([2**53, 2**53 + 2], dtype=np.int64))
+    changed_matrix = integer_matrix.copy()
+    changed_matrix[0, 0] += 1
+
+    assert matrix_fingerprint(integer_matrix, ids) != matrix_fingerprint(
+        changed_matrix, ids
+    )
+    assert matrix_fingerprint(integer_matrix, ids) != matrix_fingerprint(
+        integer_matrix.astype(np.float64), ids
+    )
+    assert matrix_fingerprint(integer_matrix, ids) == matrix_fingerprint(
+        integer_matrix.astype(integer_matrix.dtype.newbyteorder(">")),
+        ids,
+    )
+
+    order = [1, 0]
+    reordered_ids = [ids[index] for index in order]
+    assert matrix_fingerprint(
+        integer_matrix,
+        reordered_ids,
+        indices=order,
+    ) == matrix_fingerprint(
+        integer_matrix[np.ix_(order, order)],
+        reordered_ids,
+    )
+
+
+def test_npz_integer_fingerprint_rejects_change_hidden_by_float64_cast(tmp_path):
+    path = tmp_path / "integer-matrix.npz"
+    matrix = np.diag(np.array([2**53, 2**53 + 2], dtype=np.int64))
+    save_matrix(matrix, ["a", "b"], str(path), matrix_name="A")
+
+    with np.load(path, allow_pickle=False) as archive:
+        ids = archive["ids"]
+        metadata = archive["metadata"]
+    tampered = matrix.copy()
+    tampered[0, 0] += 1
+    with path.open("wb") as archive_file:
+        np.savez(
+            archive_file,
+            matrix=tampered,
+            ids=ids,
+            metadata=metadata,
+        )
+
+    with pytest.raises(ValueError, match="matrix_fingerprint.*不一致"):
+        load_matrix_with_ids(str(path), matrix_name="A")
+    with pytest.raises(ValueError, match="matrix_fingerprint.*不一致"):
+        load_relationship_matrix(path)
 
 
 @pytest.mark.parametrize(
@@ -106,7 +178,37 @@ def test_npz_save_accepts_matching_reserved_metadata(tmp_path):
 
     save_matrix(np.eye(1), ["a"], str(path), matrix_name="A", metadata=metadata)
 
-    assert load_matrix_metadata(str(path)) == metadata
+    restored = load_matrix_metadata(str(path))
+    assert restored["provenance_status"] == UNVERIFIED_PROVENANCE_STATUS
+    assert is_sha256_fingerprint(restored["matrix_fingerprint"])
+    assert is_sha256_fingerprint(restored["artifact_fingerprint"])
+    assert {
+        key: value
+        for key, value in restored.items()
+        if key
+        not in {
+            "artifact_fingerprint",
+            "matrix_fingerprint",
+            "provenance_status",
+        }
+    } == metadata
+
+
+def test_public_low_level_save_cannot_claim_verified_provenance(tmp_path):
+    path = tmp_path / "user-supplied.npz"
+
+    save_matrix(
+        np.eye(1),
+        ["a"],
+        str(path),
+        matrix_name="A",
+        metadata={"provenance_status": VERIFIED_PROVENANCE_STATUS},
+    )
+
+    metadata = load_matrix_metadata(str(path))
+    artifact = load_relationship_matrix(path)
+    assert metadata["provenance_status"] == UNVERIFIED_PROVENANCE_STATUS
+    assert artifact._provenance_verified is False
 
 
 @pytest.mark.parametrize("matrix_name", [None, 1, "", "   "])

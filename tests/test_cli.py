@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -15,6 +16,18 @@ _PARSER_CASES = (
     (
         ["build_G", "--bfile", "geno", "--out", "G.npy"],
         {"command": "build_G", "bfile": "geno", "out": "G.npy", "bending": 0.01},
+    ),
+    (
+        ["build_G_inverse", "--bfile", "geno", "--out", "G_inverse.npz"],
+        {
+            "command": "build_G_inverse",
+            "bfile": "geno",
+            "out": "G_inverse.npz",
+            "bending": 0.01,
+            "lambda_reg": 0.0,
+            "method": "auto",
+            "block_size": 2048,
+        },
     ),
     (
         ["build_DA", "--pedigree", "ped.txt", "--out", "DA.npy"],
@@ -155,6 +168,10 @@ def test_build_parser_preserves_custom_help_text():
     assert [(action.dest, action.help) for action in subcommands._choices_actions] == [
         ("build_A", "Construct Pedigree (A) Matrix"),
         ("build_G", "Construct Genomic (G) Matrix"),
+        (
+            "build_G_inverse",
+            "Construct an exact Genomic (G) inverse from PLINK genotypes",
+        ),
         ("build_DA", "Construct Pedigree Dominance Matrix (D_A)"),
         ("build_H", "Construct Single-Step (H) Matrix"),
         ("build_DG", "Construct Genomic Dominance (D_G) Matrix"),
@@ -178,6 +195,19 @@ def test_build_parser_preserves_custom_help_text():
             "bfile": "PLINK binary prefix (without extension)",
             "out": "Output matrix path (.csv/.npy/.npz)",
             "bending": "Bending value for invertibility (default 0.01)",
+        },
+        "build_G_inverse": {
+            "bfile": "PLINK binary prefix (without extension)",
+            "out": "Output matrix path (.csv/.npy/.npz)",
+            "bending": "Bending/ridge included in G (default 0.01)",
+            "lambda_reg": (
+                "Additional diagonal regularization applied for inversion (default 0)"
+            ),
+            "method": (
+                "Inverse backend; auto uses Woodbury only when total ridge is positive "
+                "and 2*effective_markers < individuals (default auto)"
+            ),
+            "block_size": "PLINK marker block size (default 2048)",
         },
         "build_DA": {
             "pedigree": "Path to pedigree file (ID Sire Dam)",
@@ -272,6 +302,7 @@ def test_build_parser_preserves_custom_help_text():
 _HANDLER_NAMES = (
     "_handle_build_a",
     "_handle_build_g",
+    "_handle_build_g_inverse",
     "_handle_build_da",
     "_handle_build_h",
     "_handle_build_d",
@@ -285,6 +316,7 @@ _HANDLER_NAMES = (
 _EXPECTED_HANDLERS = (
     "_handle_build_a",
     "_handle_build_g",
+    "_handle_build_g_inverse",
     "_handle_build_da",
     "_handle_build_h",
     "_handle_build_d",
@@ -393,6 +425,59 @@ def test_build_a_cli_handler_writes_the_legacy_npy_outputs(monkeypatch, tmp_path
         np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5], [0.5, 0.5, 1.0]]),
     )
     assert np.load(tmp_path / "A_ids.npy").astype(str).tolist() == ["1", "2", "3"]
+
+
+def test_build_g_inverse_cli_forwards_backend_and_regularization(monkeypatch):
+    captured = {}
+    artifact = SimpleNamespace(
+        metadata={
+            "requested_inverse_method": "woodbury",
+            "selection_reason": "explicit_woodbury",
+        },
+        diagnostics=SimpleNamespace(
+            method="woodbury",
+            rank=3,
+            residual_frobenius=1e-12,
+            residual_max=2e-13,
+        ),
+    )
+
+    def fake_build_g_inverse(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return artifact
+
+    monkeypatch.setattr(cli, "build_g_inverse", fake_build_g_inverse)
+    arguments = cli.build_parser().parse_args(
+        [
+            "build_G_inverse",
+            "--bfile",
+            "geno",
+            "--out",
+            "G_inverse.npz",
+            "--bending",
+            "0.02",
+            "--lambda_reg",
+            "0.003",
+            "--method",
+            "woodbury",
+            "--block-size",
+            "17",
+        ]
+    )
+
+    cli._dispatch_command(arguments, cli.build_parser())
+
+    assert captured == {
+        "args": ("geno",),
+        "kwargs": {
+            "bending_val": 0.02,
+            "block_size": 17,
+            "inverse_method": "woodbury",
+            "lambda_reg": 0.003,
+            "output_path": "G_inverse.npz",
+        },
+    }
 
 
 @pytest.mark.parametrize("command", ["build_DG", "build_D"])

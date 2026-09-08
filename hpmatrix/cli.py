@@ -6,6 +6,7 @@ import argparse
 import os
 
 from ._logging import log
+from .api import build_g_inverse
 from .genomic import (
     build_d_matrix_vitezica,
     build_e_matrix_hadamard,
@@ -161,6 +162,46 @@ def _register_build_g(subparsers) -> None:
         type=float,
         default=0.01,
         help="Bending value for invertibility (default 0.01)",
+    )
+
+
+def _register_build_g_inverse(subparsers) -> None:
+    command_parser = subparsers.add_parser(
+        "build_G_inverse",
+        help="Construct an exact Genomic (G) inverse from PLINK genotypes",
+    )
+    command_parser.add_argument(
+        "--bfile", required=True, help="PLINK binary prefix (without extension)"
+    )
+    _add_output_argument(command_parser)
+    command_parser.add_argument(
+        "--bending",
+        type=float,
+        default=0.01,
+        help="Bending/ridge included in G (default 0.01)",
+    )
+    command_parser.add_argument(
+        "--lambda-reg",
+        "--lambda_reg",
+        dest="lambda_reg",
+        type=float,
+        default=0.0,
+        help="Additional diagonal regularization applied for inversion (default 0)",
+    )
+    command_parser.add_argument(
+        "--method",
+        choices=("auto", "cholesky", "woodbury"),
+        default="auto",
+        help=(
+            "Inverse backend; auto uses Woodbury only when total ridge is positive "
+            "and 2*effective_markers < individuals (default auto)"
+        ),
+    )
+    command_parser.add_argument(
+        "--block-size",
+        type=int,
+        default=2048,
+        help="PLINK marker block size (default 2048)",
     )
 
 
@@ -344,6 +385,7 @@ def build_parser() -> argparse.ArgumentParser:
     registrars = (
         _register_build_a,
         _register_build_g,
+        _register_build_g_inverse,
         _register_build_da,
         _register_build_h,
         _register_build_dg,
@@ -425,6 +467,27 @@ def _handle_build_g(args: argparse.Namespace) -> None:
             "bending_val": float(args.bending),
             "block_size": 2048,
         },
+    )
+
+
+def _handle_build_g_inverse(args: argparse.Namespace) -> None:
+    result = build_g_inverse(
+        args.bfile,
+        bending_val=args.bending,
+        block_size=args.block_size,
+        inverse_method=args.method,
+        lambda_reg=args.lambda_reg,
+        output_path=args.out,
+    )
+    diagnostics = result.diagnostics
+    assert diagnostics is not None
+    log(
+        "G inverse complete: "
+        f"requested={result.metadata['requested_inverse_method']}, "
+        f"selected={diagnostics.method}, rank={diagnostics.rank}, "
+        f"reason={result.metadata['selection_reason']}, "
+        f"residual_frobenius={diagnostics.residual_frobenius:.6e}, "
+        f"residual_max={diagnostics.residual_max:.6e}"
     )
 
 
@@ -602,6 +665,7 @@ def _dispatch_command(
     handlers = {
         "build_A": _handle_build_a,
         "build_G": _handle_build_g,
+        "build_G_inverse": _handle_build_g_inverse,
         "build_DA": _handle_build_da,
         "build_H": _handle_build_h,
         "build_DG": _handle_build_d,

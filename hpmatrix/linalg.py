@@ -15,21 +15,24 @@ import numpy as np
 import scipy.linalg
 
 FallbackStrategy = Literal["raise", "pinv"]
+InverseMethod = Literal["cholesky", "woodbury", "pinv"]
 _VALIDATION_BLOCK_SIZE = 512
 
 
 @dataclass(frozen=True)
 class InverseResult:
-    """Structured result returned by :func:`invert_spd`.
+    """Structured diagnostics shared by HPmatrix inverse kernels.
 
     ``residual_frobenius`` and ``residual_max`` describe
     ``(matrix + lambda_reg * I) @ inverse - I``.  A rank-deficient pseudo-
     inverse therefore has a non-zero identity residual even when it satisfies
-    the Moore-Penrose identities.
+    the Moore-Penrose identities.  Genomic Woodbury callers retain the source
+    G bending separately and use ``lambda_reg`` only for the additional ridge
+    requested at inversion time.
     """
 
     inverse: np.ndarray
-    method: Literal["cholesky", "pinv"]
+    method: InverseMethod
     lambda_reg: float
     fallback: FallbackStrategy
     fallback_used: bool

@@ -2,7 +2,7 @@
 
 > 审计日期：2026-09-08
 > 审计对象：`README.md`、拆分前 Git 基线中的两个源码文件，以及拆分后的 `hpmatrix/` 包、公开 API、CLI、I/O、流水线与兼容入口
-> 当前决策：机械拆分、稠密矩阵公开 API/输出契约和首轮 P0 修复已完成；项目可作为研究预览版使用，尚未达到正式开源稳定版门槛
+> 当前决策：机械拆分、稠密矩阵公开 API/输出契约、源感知 G⁻¹ 的 Cholesky/Woodbury 后端和首轮 P0 修复已完成；项目可作为研究预览版使用，尚未达到正式开源稳定版门槛
 
 ## 1. 文档目的与证据等级
 
@@ -27,11 +27,12 @@ README 中记录的 2026-07-09 stage3 和 2026-09-07 HET01 作业结果属于“
 - 系谱改用迭代拓扑代次计算，拒绝真实个体 ID=0、重复、自亲和环；D_A 的现有非近交公式保持不变，但临时矩阵改为有限行块。
 - H 的 float32 选择改为单次调用的局部状态，密集临时量在最后使用后释放；pipeline 不再保留 E/H/H_D，并在最后消费者完成后释放源矩阵。
 - 新增带标签 `RelationshipMatrix` 及七个包级构建器；每种 A、D_A、G、D_G、E、H、H_D 都能由 Python API 输出并生成带同一 ID 顺序的完整逆。
+- 新增源感知 `build_g_inverse` 与 CLI `build_G_inverse`；可从 PLINK 中心化基因型因子构建精确稠密 G⁻¹，并以固定 `auto-v1` 边界在 Cholesky 与 Woodbury 之间选择。
 - 新增自包含 NPZ schema，保存格式版本、矩阵类型、构建参数、复合矩阵来源和逆诊断；CSV/NPY 保留为纯数值交换格式。
 - CLI 新增规范名称 `build_DG` 和通用 `invert`，pipeline 可统一输出 CSV/NPY/NPZ；旧 `build_D` 继续兼容。
 - D_G 的 CSV/BED 后端统一为显式 `bending_val`，默认均为 0；旧 CSV 的 `0.001 I` 可显式复现。
 
-这些修复由 367 项本地测试覆盖，但尚不能替代跨软件黄金数据与大规模基准。
+这些修复由 427 项本地测试覆盖，其中包括 57 项 G 逆专项测试和 3 项 CLI 增量测试；它们尚不能替代跨软件黄金数据与大规模基准。
 
 ## 2. 当前功能覆盖
 
@@ -46,6 +47,7 @@ README 中记录的 2026-07-09 stage3 和 2026-09-07 HET01 作业结果属于“
 | 单步显性矩阵 H_D | `build_hd_matrix` | 将 D_A/D_G 送入同一个 Martini 分块构造器 | 继承 D_A、D_G、H 的全部假设和风险 |
 | 带标签稠密矩阵 API | `RelationshipMatrix`、七个 `build_*`、`load_relationship_matrix` | 将数值、ID、类型、来源和逆诊断作为一个产物传递 | 七类矩阵及其完整逆覆盖 CSV/NPY/NPZ 往返测试 |
 | 稠密完整逆 | `RelationshipMatrix.inverse`、`invert_matrix`、CLI `invert`、低层 `invert_spd` | 新接口严格 Cholesky/显式伪逆；旧 `safe_inv_spd` 仍默认 `(K+1e-4 I)^{-1}` 并回退 | 新接口返回方法、λ、秩和残差；旧接口不用于新代码 |
+| PLINK 源感知 G⁻¹ | `build_g_inverse`、`build_g_inverse_vanraden`、CLI `build_G_inverse` | 同一 VanRaden 目标的精确 Cholesky 或 Woodbury 完整逆；auto-v1 使用总 ridge 与 n/q 决策 | 输出 `G_inverse` 并保存源统计、选择策略、方法、秩和真实残差 |
 | CG/PCG | `cg_solve`、`pcg_solve` | 从零初值求解 SPD 线性系统 | 零 RHS 与真实退出残差已修复；仍缺结构化终止状态 |
 | 配子/单倍型关系矩阵 | 无 | 无 | 明确的功能缺口 |
 | 通用交换输出 | CSV、NPY+ID sidecar、带版本元数据的 NPZ | 自定义稠密格式 | 三种格式可用；尚无 BLUPF90、HIBLUP、ASReml 等专用稀疏/三元组适配器 |
@@ -115,6 +117,28 @@ Delta = H22 - A22
 
 **本轮处理。** 共享校验器现覆盖方阵、行列 ID 顺序、规范化唯一性、维度、有限实数与容差内对称；CSV 保留文本 ID，H 正确处理整数 ID 并拒绝 G 中不存在于 A 的个体。未来稀疏格式必须复用同一 ID 契约。
 
+#### P0-5（已解决）：G 的通用稠密入口无法利用基因型低维因子
+
+**已验证事实。** 一个已经物化或从文件加载的 G 只保留 n×n 数值，不再包含构建它的中心化基因型因子 Z，因此通用 `RelationshipMatrix.inverse()`、`invert_matrix` 和 CLI `invert` 不能从 G 恢复 Woodbury 分解。把通用 CG/PCG 称作“构建 G 逆”也不准确：它们只对给定右端项求解 `Gx=b`。
+
+**本轮处理。** 新增仅接受 PLINK 源的 `build_g_inverse`、低层 `build_g_inverse_vanraden` 和 CLI `build_G_inverse`。设 Z 是 n×q 的均值填补、中心化后非零标记列，VanRaden 缩放为 s，总 ridge 为
+
+$$
+\delta=\mathtt{bending\_val}+\mathtt{lambda\_reg}.
+$$
+
+它们构建的精确目标为
+
+$$
+G_\delta=\frac{ZZ^\mathsf T}{s}+\delta I_n,
+\qquad
+G_\delta^{-1}=\frac{1}{\delta}\,\left[I_n-Z\left(Z^\mathsf TZ+s\delta I_q\right)^{-1}Z^\mathsf T\right].
+$$
+
+右式要求 δ>0。这里 q 是经过剂量校验、缺失值均值填补和中心化后确实非零的列数；它不是 PLINK 原始 SNP 数，也不是仅有观测值的位点数。剔除零中心化列只缩小对偶矩阵，不改变公开 G 契约中的缩放 s。
+
+专用精确逆入口首先要求 δ>0：样本中心化保证常数向量位于未正则化 G 的零空间，因此 δ=0 时不存在精确完整逆，`auto`、显式 `cholesky` 和显式 `woodbury` 都直接拒绝。通过该前置条件后，固定 `auto-v1` 策略只在 `2q<n` 时选择 Woodbury；`2q=n` 的等号边界和 `2q>n` 均选择 Cholesky。显式后端服从用户选择，不静默切换。选择策略、请求/实际后端、选择原因、n/q、s、总 ridge、秩和真实算子残差会进入 `RelationshipMatrix` 元数据或诊断，NPZ 可完整保存。
+
 ### 4.2 P1：首个稳定版前应解决
 
 #### P1-1：D_A 不是一般近交群体的完整显性关系矩阵
@@ -166,11 +190,14 @@ Delta = H22 - A22
 | P1 | A | 稠密 `n×n` 存储为 O(n²)，逐个体填行总体 O(n²) | 保留稠密参考实现；增加直接构造稀疏 A 逆的生产路径 |
 | P1 | D_A | A 与 D 仍为 O(n²)；四个完整 n² 高级索引临时量已改为最多 512 行的块 | 下一步考虑三角存储或直接稀疏目标；用基准确认块大小 |
 | P1 | G | SNP 分块读取，但每块执行 `Z Z'`，总计算约 O(n²m)，最终仍需 O(n²) | 使用 BLAS 线程基准；为大 n 设计块输出、低秩或算子接口 |
+| P1 | 源感知 G⁻¹ | Cholesky 为 O(n³)；Woodbury 为 O(n²q+nq²+q³)，工作集含完整 n² 输出及 n×q、q×q 因子 | auto-v1 仅在 δ>0 且 2q<n 时选 Woodbury；等号用 Cholesky，仍须对完整输出做内存预检 |
 | P1 | D_G | 与 G 同阶；p/q `tile` 已改为广播与原位条件赋值 | 继续测量编码块与 GEMM 的峰值；BLAS 核不重写 |
 | P2 | E | O(n²) 时间和额外 O(n²) 输出 | 明确是否允许受控的 out 参数；默认不得覆盖输入 G |
 | P0 | H/H_D | A22/G22 稠密求逆约 O(g³)，仍需 Delta、Proj、H12/H11 和完整 H；无用外层引用已及时释放 | 下游只需要 MME 时优先输出 H 逆校正块，不必总构造完整 H |
 | P0 | 完整逆 | Cholesky/伪逆和残差证书约 O(n³)；残差已按 512×512 块累计，但输入、因子、RHS 与输出仍为 n² | 设置规模警戒和内存预估；优先 solve/operator，不把完整逆作为默认流程 |
 | P2 | I/O | CSV 数值列直接解析；NPY 避免文本开销；NPZ 增加压缩与 JSON 元数据 | 大矩阵按实测选择 NPY/NPZ；CSV 仅用于小型检查和交换 |
+
+Woodbury 路径先形成 q×q 的 `Z.T @ Z + s*delta*I`，对它做 Cholesky，再经三角求解形成 n×n 校正项；主要阶段分别为 O(nq²)、O(q³)、O(nq²) 和 O(n²q)。它不先物化源 G，但输出本身仍有 n² 个 `float64`，理论最低存储为 `8*n*n` 字节；连同中心化因子和 Gram 因子，工作内存量级为 O(n²+nq+q²)。因此 auto-v1 的 `2q<n` 是稳定、可复现的算法选择政策，不应解释成所有硬件上的速度交叉保证。跨机器结论仍须冻结 BLAS/LAPACK、线程数、数据布局、I/O 边界和峰值内存口径后测量。
 
 README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、正则化和计时边界不完全一致。修复口径前不能把历史加速倍数作为发布承诺。
 
@@ -181,12 +208,13 @@ README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、
 1. **A：** 基础个体、单亲未知、亲子、半同胞、全同胞、近交后代；重复 ID、环、个体 ID 为 `0` 必须有明确行为。
 2. **G/D_G：** 穷举或覆盖 0/1/2 的小型矩阵，手算 p、编码和分母；验证等位基因翻转、SNP/个体置换和不同 block size 不改变按 ID 对齐后的结果。
 3. **缺失/QC：** 随机缺失、整列缺失、整列单态、全数据单态、NaN/Inf、非法剂量；G 与 D_G 必须共享同一个保留位点清单。
-4. **H：** 对随机 SPD A/G 直接比较
+4. **G⁻¹：** 对相同 Z、s 和总 ridge，强制 Cholesky 与 Woodbury 分别和直接逆比较；覆盖 `2q<n`、`2q=n`、`2q>n`、零中心化列、`bending=0/lambda>0` 及总 ridge 为零时的明确拒绝，核对 auto-v1 方法和真实残差。
+5. **H：** 对随机 SPD A/G 直接比较
    `inv(A^{-1}+embed(tau G^{-1}-omega A22^{-1}))`；覆盖 `tau=omega=1`、`tau=omega=0`、一般权重、ID 置换和部分基因型覆盖。
-5. **H_D：** 使用定义一致、尺度一致的 D_A/D_G 重复 H 的直接逆恒等式。
-6. **E：** 验证 Hadamard 定义、对称性、Schur 乘积下的半正定性及选定归一化；确认 ridge 不会非预期传播。
-7. **逆：** 良态/病态 SPD、奇异、非对称、非有限和不定矩阵；精确逆检查左右残差，伪逆检查四个 Moore–Penrose 条件。
-8. **CG/PCG：** 零 RHS、初始即收敛、最大迭代、breakdown、非 SPD 和递推残差漂移；最终必须重算真实残差并返回状态。
+6. **H_D：** 使用定义一致、尺度一致的 D_A/D_G 重复 H 的直接逆恒等式。
+7. **E：** 验证 Hadamard 定义、对称性、Schur 乘积下的半正定性及选定归一化；确认 ridge 不会非预期传播。
+8. **通用逆：** 良态/病态 SPD、奇异、非对称、非有限和不定矩阵；精确逆检查左右残差，伪逆检查四个 Moore–Penrose 条件。
+9. **CG/PCG：** 零 RHS、初始即收敛、最大迭代、breakdown、非 SPD 和递推残差漂移；最终必须重算真实残差并返回状态。
 
 ### 6.2 跨软件小型黄金测试
 
@@ -217,11 +245,12 @@ README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、
 - 全缺失位点分母已修复；D_G 输入后端的 ridge 语义已统一。
 - H/H_D canonical 默认已满足选定公式；一般权重下的正定域与调谐策略仍待正式化。
 - 限定 D_A 的非近交适用范围，另行评估完整近交显性关系。
-- 严格 inverse 状态与残差证书已完成；CG/PCG 状态仍待重设计。
+- 严格 inverse 状态与残差证书已完成；源感知 G⁻¹ 已增加精确 Woodbury 与确定性 auto-v1 策略，CG/PCG 状态仍待重设计。
 
 ### 阶段 3：性能路径与软件兼容
 
 - 增加稀疏 A 逆、H 逆校正块、matrix-free solve 和块输出。
+- G⁻¹ 的源感知 Cholesky/Woodbury 路径已经落地；完整稠密输出仍为 O(n²)，后续 matrix-free `solve_g` 或因子化产物不能与本轮完整逆接口混为一谈。
 - 实现 BLUPF90/HIBLUP/ASReml 所需的 ID 映射、索引基准、上下三角和稀疏三元组格式。
 - D_A 临时矩阵分块与 D_G 广播改造已完成；下一步用 profiling 选择块大小并测量 BLAS 线程调度，不重写 GEMM/LAPACK 核。
 - 保留 Python 参考 API；只有 profiling 证明 Python 控制流是热点时，才将系谱递推、编码或块调度迁到 Rust/PyO3。G/D_G 的核心 `Z @ Z.T` 已由 BLAS 执行，不能仅凭语言标签假定重写会更快。

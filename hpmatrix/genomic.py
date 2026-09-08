@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from numbers import Integral
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 import pandas as pd
@@ -76,14 +77,23 @@ def _validate_genotypes(marker_block: np.ndarray, marker_offset: int = 0) -> Non
 
 
 def _frequency_statistics(
-    bed_reader: Any, block_size: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Calculate frequencies and identify markers having any observations."""
+    bed_reader: Any,
+    block_size: int,
+    *,
+    track_variability: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Calculate frequencies and identify observed and non-constant markers."""
 
     block_size = _require_positive_block_size(block_size)
     num_snps = bed_reader.sid_count
     sum_alleles = np.zeros(num_snps, dtype=np.float64)
     allele_counts = np.zeros(num_snps, dtype=np.int64)
+    minimum_dosages = (
+        np.full(num_snps, np.inf, dtype=np.float64) if track_variability else None
+    )
+    maximum_dosages = (
+        np.full(num_snps, -np.inf, dtype=np.float64) if track_variability else None
+    )
     log(f"正在计算 {num_snps} 个 SNP 的等位基因频率...")
 
     for start in range(0, num_snps, block_size):
@@ -91,8 +101,24 @@ def _frequency_statistics(
         marker_block = bed_reader[:, start:end].read(dtype=np.float64).val
         _validate_genotypes(marker_block, marker_offset=start)
         missing = np.isnan(marker_block)
-        allele_counts[start:end] = 2 * np.sum(~missing, axis=0)
+        observed_values = ~missing
+        allele_counts[start:end] = 2 * np.sum(observed_values, axis=0)
         sum_alleles[start:end] = np.nansum(marker_block, axis=0)
+        if track_variability:
+            assert minimum_dosages is not None
+            assert maximum_dosages is not None
+            minimum_dosages[start:end] = np.min(
+                marker_block,
+                axis=0,
+                where=observed_values,
+                initial=np.inf,
+            )
+            maximum_dosages[start:end] = np.max(
+                marker_block,
+                axis=0,
+                where=observed_values,
+                initial=-np.inf,
+            )
 
     frequencies = np.zeros(num_snps, dtype=np.float64)
     observed = allele_counts > 0
@@ -100,13 +126,18 @@ def _frequency_statistics(
     # Keep the public frequency result finite for callers while returning the
     # observation mask separately so builders can exclude these markers entirely.
     frequencies[~observed] = 0.5
-    return frequencies, observed
+    variable = None
+    if track_variability:
+        assert minimum_dosages is not None
+        assert maximum_dosages is not None
+        variable = observed & (minimum_dosages < maximum_dosages)
+    return frequencies, observed, variable
 
 
 def calculate_allele_frequencies(bed_reader: Any, block_size: int = 2048) -> np.ndarray:
     """Calculate per-marker counted-allele frequencies from a Bed-like reader."""
 
-    frequencies, _ = _frequency_statistics(bed_reader, block_size)
+    frequencies, _, _ = _frequency_statistics(bed_reader, block_size)
     return frequencies
 
 
@@ -115,6 +146,97 @@ def _require_positive_scale(scale: float, matrix_name: str) -> None:
         raise ValueError(
             f"无法构建 {matrix_name} 矩阵：有效 SNP 均无多态信息，缩放因子为零。"
         )
+
+
+@dataclass(slots=True)
+class _VanRadenData:
+    """Validated PLINK source statistics shared by G builders and inverses."""
+
+    bed_reader: Any
+    ids: list[str]
+    frequencies: np.ndarray
+    informative_markers: np.ndarray
+    scale: float
+    num_individuals: int
+    num_snps: int
+    num_observed_markers: int
+
+    @property
+    def num_effective_markers(self) -> int:
+        """Return markers that contribute non-zero VanRaden information."""
+
+        return int(np.count_nonzero(self.informative_markers))
+
+
+def _prepare_vanraden_data(bed_file: str, block_size: int) -> _VanRadenData:
+    """Open and validate one PLINK source and calculate VanRaden statistics."""
+
+    bed_reader = _require_bed_reader()(bed_file, count_A1=False)
+    num_individuals = bed_reader.iid_count
+    num_snps = bed_reader.sid_count
+    ids = normalize_ids(bed_reader.iid[:, 1].tolist(), matrix_name="G")
+    log(f"个体数量: {num_individuals}, SNP 数量: {num_snps}")
+
+    frequencies, observed_markers, informative_markers = _frequency_statistics(
+        bed_reader,
+        block_size,
+        track_variability=True,
+    )
+    assert informative_markers is not None
+    scale = float(
+        np.sum(2 * frequencies[observed_markers] * (1 - frequencies[observed_markers]))
+    )
+    _require_positive_scale(scale, "G")
+    log(
+        "有效多态 SNP 数量: "
+        f"{np.count_nonzero(informative_markers)}, "
+        f"缩放因子 (sum(2p(1-p))): {scale}"
+    )
+    return _VanRadenData(
+        bed_reader=bed_reader,
+        ids=ids,
+        frequencies=frequencies,
+        informative_markers=informative_markers,
+        scale=scale,
+        num_individuals=num_individuals,
+        num_snps=num_snps,
+        num_observed_markers=int(np.count_nonzero(observed_markers)),
+    )
+
+
+def _iter_centered_vanraden_blocks(
+    data: _VanRadenData, block_size: int
+) -> Iterator[tuple[int, int, np.ndarray]]:
+    """Yield informative, mean-imputed and centered marker blocks."""
+
+    for start in range(0, data.num_snps, block_size):
+        end = min(start + block_size, data.num_snps)
+        active = data.informative_markers[start:end]
+        if not np.any(active):
+            continue
+        marker_block = data.bed_reader[:, start:end].read(dtype=np.float64).val
+        marker_block = marker_block[:, active]
+        frequency_block = data.frequencies[start:end][active]
+        missing = np.isnan(marker_block)
+        centered = marker_block - (2 * frequency_block)
+        centered[missing] = 0.0
+        yield start, end, centered
+
+
+def _build_g_from_prepared(
+    data: _VanRadenData, bending_val: float, block_size: int
+) -> np.ndarray:
+    """Materialize a dense G from already validated VanRaden source data."""
+
+    genomic = np.zeros((data.num_individuals, data.num_individuals), dtype=np.float64)
+    for start, end, centered in _iter_centered_vanraden_blocks(data, block_size):
+        genomic += np.dot(centered, centered.T)
+        if (start // block_size) % 5 == 0:
+            log(f"G 矩阵构建进度: {end}/{data.num_snps} 个 SNP...")
+    genomic /= data.scale
+    if bending_val > 0:
+        genomic.flat[:: data.num_individuals + 1] += bending_val
+    return genomic
 
 
 def _encode_vitezica(marker_block: np.ndarray, frequencies: np.ndarray) -> np.ndarray:
@@ -140,41 +262,9 @@ def build_g_matrix_vanraden(
 
     block_size = _require_positive_block_size(block_size)
     bending_val = _require_nonnegative_real(bending_val, "bending_val")
-    bed_reader = _require_bed_reader()(bed_file, count_A1=False)
-    num_individuals = bed_reader.iid_count
-    num_snps = bed_reader.sid_count
-    ids = normalize_ids(bed_reader.iid[:, 1].tolist(), matrix_name="G")
-    log(f"个体数量: {num_individuals}, SNP 数量: {num_snps}")
-
-    frequencies, observed_markers = _frequency_statistics(bed_reader, block_size)
-    scale = np.sum(
-        2 * frequencies[observed_markers] * (1 - frequencies[observed_markers])
-    )
-    log(f"缩放因子 (sum(2p(1-p))): {scale}")
-    _require_positive_scale(scale, "G")
-    log(f"开始构建 G 矩阵 (个体数: {num_individuals})...")
-
-    genomic = np.zeros((num_individuals, num_individuals), dtype=np.float64)
-    for start in range(0, num_snps, block_size):
-        end = min(start + block_size, num_snps)
-        marker_block = bed_reader[:, start:end].read(dtype=np.float64).val
-        active = observed_markers[start:end]
-        if not np.any(active):
-            continue
-        marker_block = marker_block[:, active]
-        frequency_block = frequencies[start:end][active]
-        missing = np.isnan(marker_block)
-        centered = marker_block - (2 * frequency_block)
-        centered[missing] = 0.0
-        genomic += np.dot(centered, centered.T)
-        if (start // block_size) % 5 == 0:
-            log(f"G 矩阵构建进度: {end}/{num_snps} 个 SNP...")
-
-    genomic /= scale
-    if bending_val > 0:
-        genomic.flat[:: num_individuals + 1] += bending_val
-
-    return genomic, ids
+    data = _prepare_vanraden_data(bed_file, block_size)
+    log(f"开始构建 G 矩阵 (个体数: {data.num_individuals})...")
+    return _build_g_from_prepared(data, bending_val, block_size), data.ids
 
 
 def build_d_matrix_vitezica(
@@ -242,7 +332,7 @@ def _build_d_matrix_from_bed(
     ids = normalize_ids(bed_reader.iid[:, 1].tolist(), matrix_name="D_G")
     log(f"开始构建 D 矩阵 (Vitezica), 个体: {num_individuals}, SNP: {num_snps}")
 
-    frequencies, observed_markers = _frequency_statistics(bed_reader, block_size)
+    frequencies, observed_markers, _ = _frequency_statistics(bed_reader, block_size)
     complements = 1.0 - frequencies
     scale = np.sum(
         (2 * frequencies[observed_markers] * complements[observed_markers]) ** 2

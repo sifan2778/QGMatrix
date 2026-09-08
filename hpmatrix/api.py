@@ -21,6 +21,7 @@ from .genomic import (
     build_e_matrix_hadamard,
     build_g_matrix_vanraden,
 )
+from .genomic_inverse import build_g_inverse_vanraden
 from .io import load_matrix_metadata, load_matrix_with_ids, save_matrix
 from .linalg import InverseResult, invert_spd
 from .pedigree import (
@@ -275,7 +276,7 @@ def _diagnostics_from_metadata(
     method = metadata["inverse_method"]
     fallback = metadata["fallback"]
     fallback_used = metadata["fallback_used"]
-    if method not in {"cholesky", "pinv"}:
+    if method not in {"cholesky", "woodbury", "pinv"}:
         raise ValueError("NPZ metadata 中的 inverse_method 无效")
     if fallback not in {"raise", "pinv"}:
         raise ValueError("NPZ metadata 中的 fallback 无效")
@@ -366,6 +367,61 @@ def build_g(
         },
         output_path=output_path,
     )
+
+
+def build_g_inverse(
+    bfile_prefix: PathInput,
+    bending_val: float = 0.01,
+    block_size: int = 2048,
+    *,
+    inverse_method: str = "auto",
+    lambda_reg: float = 0.0,
+    output_path: PathInput | None = None,
+) -> RelationshipMatrix:
+    """Build an exact dense ``G`` inverse directly from PLINK genotypes.
+
+    Unlike :meth:`RelationshipMatrix.inverse`, this source-aware entry point can
+    use the centered genotype factor for Woodbury.  Auto-v1 selects Woodbury
+    only for a positive total ridge and ``2*q < n``, where ``q`` is the number
+    of non-zero centered marker columns; equality stays on Cholesky.
+    """
+
+    result = build_g_inverse_vanraden(
+        fspath(bfile_prefix),
+        bending_val=bending_val,
+        block_size=block_size,
+        inverse_method=inverse_method,
+        lambda_reg=lambda_reg,
+    )
+    source_metadata = {
+        "method": "VanRaden1",
+        "bending_val": result.bending_val,
+        "block_size": int(block_size),
+        "individual_count": result.individual_count,
+        "marker_count": result.marker_count,
+        "observed_marker_count": result.observed_marker_count,
+        "effective_marker_count": result.effective_marker_count,
+        "scale": result.scale,
+    }
+    artifact = RelationshipMatrix(
+        result.inverse,
+        result.ids,
+        kind="G_inverse",
+        metadata={
+            "operation": "inverse",
+            "source": {"matrix_kind": "G", "metadata": source_metadata},
+            "requested_inverse_method": result.selection.requested_method,
+            "selected_inverse_method": result.selection.selected_method,
+            "auto_policy": result.selection.policy,
+            "selection_reason": result.selection.reason,
+            "total_ridge": result.total_ridge,
+            "dense_output_bytes": result.individual_count**2 * 8,
+        },
+        diagnostics=result.diagnostics,
+    )
+    if output_path is not None:
+        artifact.save(output_path)
+    return artifact
 
 
 def build_dg(
@@ -571,6 +627,7 @@ __all__ = [
     "build_dg",
     "build_e",
     "build_g",
+    "build_g_inverse",
     "build_h",
     "build_hd",
     "invert_matrix",

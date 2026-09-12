@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hpmatrix import (
+from qgmatrix import (
     build_a,
     build_a_matrix_tabular,
     build_d_matrix_from_pedigree,

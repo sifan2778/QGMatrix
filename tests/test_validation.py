@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from hpmatrix import normalize_ids, validate_relationship_matrix, validation
+from qgmatrix import normalize_ids, validate_relationship_matrix, validation
 
 
 def test_validate_relationship_matrix_normalizes_ids_without_copying_matrix():

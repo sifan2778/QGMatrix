@@ -84,7 +84,7 @@ class GenomicFactorFingerprinter:
         self._row_count = len(ids)
         self._expected_columns = int(effective_marker_count)
         self._seen_columns = 0
-        self._digest = hashlib.sha256(b"hpmatrix-genomic-factor-v1\0")
+        self._digest = hashlib.sha256(b"qgmatrix-genomic-factor-v1\0")
         _update_text(self._digest, matrix_kind)
         self._digest.update(self._row_count.to_bytes(8, "little"))
         self._digest.update(self._expected_columns.to_bytes(8, "little"))
@@ -215,7 +215,7 @@ def structured_fingerprint(value: Any) -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    digest = hashlib.sha256(b"hpmatrix-structured-fingerprint-v1\0")
+    digest = hashlib.sha256(b"qgmatrix-structured-fingerprint-v1\0")
     digest.update(serialized)
     return f"sha256:{digest.hexdigest()}"
 
@@ -274,7 +274,7 @@ def matrix_fingerprint(
     if len(ids) != selected_size:
         raise ValueError("fingerprint IDs and selected matrix dimension differ")
     canonical_dtype = array.dtype.newbyteorder("<")
-    digest = hashlib.sha256(b"hpmatrix-matrix-fingerprint-v2\0")
+    digest = hashlib.sha256(b"qgmatrix-matrix-fingerprint-v2\0")
     digest.update(selected_size.to_bytes(8, "little"))
     _update_text(digest, canonical_dtype.str)
     for individual_id in ids:
@@ -293,7 +293,7 @@ def matrix_fingerprint(
 def pedigree_fingerprint(pedigree: pd.DataFrame) -> str:
     """Hash one normalized parent-before-offspring pedigree definition."""
 
-    digest = hashlib.sha256(b"hpmatrix-pedigree-fingerprint-v1\0")
+    digest = hashlib.sha256(b"qgmatrix-pedigree-fingerprint-v1\0")
     rows = []
     for row in pedigree.loc[:, ["ID", "Sire", "Dam"]].itertuples(index=False):
         parents = sorted((str(row.Sire), str(row.Dam)))
@@ -356,7 +356,7 @@ def capture_genotype_source(
         return None, None
 
     before = _genotype_source_state(paths)
-    digest = hashlib.sha256(b"hpmatrix-genotype-source-fingerprint-v1\0")
+    digest = hashlib.sha256(b"qgmatrix-genotype-source-fingerprint-v1\0")
     for path in paths:
         _update_text(digest, path.suffix.casefold())
         digest.update(path.stat().st_size.to_bytes(8, "little"))

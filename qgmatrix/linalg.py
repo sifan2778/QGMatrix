@@ -1,4 +1,4 @@
-"""Dense inversion, CG/PCG solvers, and numerical diagnostics for HPmatrix.
+"""Dense inversion, CG/PCG solvers, and numerical diagnostics for Quantitative Genetics Matrix Toolkit.
 
 ``invert_spd`` is the strict public numerical kernel: it validates the matrix,
 requires an explicit pseudo-inverse fallback, and reports rank and residuals.
@@ -14,6 +14,8 @@ from typing import Literal
 import numpy as np
 import scipy.linalg
 
+from ._branding import PRODUCT_NAME
+
 FallbackStrategy = Literal["raise", "pinv"]
 InverseMethod = Literal["cholesky", "woodbury", "pinv"]
 _VALIDATION_BLOCK_SIZE = 512
@@ -22,7 +24,7 @@ DEFAULT_MAX_INVERSE_RESIDUAL = 1e-8
 
 @dataclass(frozen=True)
 class InverseResult:
-    """Structured diagnostics shared by HPmatrix inverse kernels.
+    """Structured diagnostics shared by Quantitative Genetics Matrix Toolkit inverse kernels.
 
     ``residual_frobenius`` and ``residual_max`` describe
     ``(matrix + lambda_reg * I) @ inverse - I``.  A rank-deficient pseudo-
@@ -773,7 +775,7 @@ def solution_error(x_hat: np.ndarray, x_ref: np.ndarray) -> float:
 
 def run_self_check():
     """用小矩阵快速验证三个求逆方法的基本正确性。"""
-    print("HPmatrix_verified 自检...")
+    print(f"{PRODUCT_NAME} 数值内核自检...")
     np.random.seed(42)
     n = 100
 

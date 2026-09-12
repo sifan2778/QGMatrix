@@ -3,9 +3,9 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hpmatrix"
-version = "0.1.0"
-description = "Relationship-matrix construction and linear-system utilities for animal breeding"
+name = "quantitative-genetics-matrix-toolkit"
+version = "0.2.0"
+description = "Quantitative Genetics Matrix Toolkit: relationship-matrix construction and linear-system utilities for animal breeding"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -20,13 +20,13 @@ test = ["pytest>=8"]
 dev = ["pytest>=8", "ruff>=0.9"]
 
 [project.scripts]
-hpmatrix = "hpmatrix.cli:main"
+qgmatrix = "qgmatrix.cli:main"
 
 [tool.setuptools]
 py-modules = ["build_all_matrices", "matrix_inverse"]
 
 [tool.setuptools.packages.find]
-include = ["hpmatrix*"]
+include = ["qgmatrix*"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

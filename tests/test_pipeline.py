@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import hpmatrix.pipeline as pipeline
+import qgmatrix.pipeline as pipeline
 
 
 def test_pipeline_without_inputs_raises_before_filesystem_access(

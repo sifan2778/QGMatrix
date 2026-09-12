@@ -4,7 +4,7 @@ The optimized path keeps the Vitezica dominance factor ``W`` available so
 Woodbury can reduce the factorization from the individual dimension to the
 effective-marker dimension.  A materialized ``D_G`` alone does not retain that
 factorization, so this source-aware operation is intentionally separate from
-the generic dense inverse in :mod:`hpmatrix.linalg`.
+the generic dense inverse in :mod:`qgmatrix.linalg`.
 """
 
 from __future__ import annotations

@@ -14,6 +14,18 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      - name: Reject retired package-name residue
+        shell: bash
+        run: |
+          retired_name="$(printf '\150\160\155\141\164\162\151\170')"
+          if git ls-files | grep -Eiq "$retired_name"; then
+            echo "Retired package name remains in a tracked path" >&2
+            exit 1
+          fi
+          if git grep -Iin "$retired_name" -- .; then
+            echo "Retired package name remains in tracked content" >&2
+            exit 1
+          fi
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -23,29 +35,63 @@ jobs:
       - name: Check package metadata and dependencies
         run: python -m pip check
       - name: Lint
-        run: python -m ruff check hpmatrix tests build_all_matrices.py matrix_inverse.py
+        run: python -m ruff check qgmatrix tests build_all_matrices.py matrix_inverse.py
       - name: Check formatting
-        run: python -m ruff format --check hpmatrix tests build_all_matrices.py matrix_inverse.py
+        run: python -m ruff format --check qgmatrix tests build_all_matrices.py matrix_inverse.py
       - name: Test
         run: python -m pytest -q
       - name: Build and smoke-test the wheel outside the source tree
         shell: bash
         run: |
           python -m pip wheel . --no-deps --wheel-dir dist
+          python - <<'PY'
+          from email.parser import Parser
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheel_path = next(Path("dist").glob("*.whl"))
+          retired_name = "".join(("hp", "matrix"))
+          with ZipFile(wheel_path) as wheel:
+              members = wheel.namelist()
+              assert "qgmatrix/__init__.py" in members
+              assert all(retired_name not in name.lower() for name in members)
+
+              metadata_path = next(
+                  name for name in members if name.endswith(".dist-info/METADATA")
+              )
+              metadata = Parser().parsestr(wheel.read(metadata_path).decode())
+              assert metadata["Name"] == "quantitative-genetics-matrix-toolkit"
+              assert metadata["Version"] == "0.2.0"
+
+              top_level_path = next(
+                  name for name in members if name.endswith(".dist-info/top_level.txt")
+              )
+              top_levels = wheel.read(top_level_path).decode().splitlines()
+              assert "qgmatrix" in top_levels
+              assert retired_name not in top_levels
+
+              entry_points_path = next(
+                  name for name in members if name.endswith(".dist-info/entry_points.txt")
+              )
+              entry_points = wheel.read(entry_points_path).decode()
+              assert "qgmatrix = qgmatrix.cli:main" in entry_points
+              assert retired_name not in entry_points.lower()
+          PY
           python -m pip install --force-reinstall --no-deps dist/*.whl
           smoke_dir="$(mktemp -d)"
           cd "$smoke_dir"
           python - <<'PY'
+          import importlib.util
           import os
           from pathlib import Path
           from types import SimpleNamespace
 
           import build_all_matrices
-          import hpmatrix
-          import hpmatrix.genomic as genomic_module
+          import qgmatrix
+          import qgmatrix.genomic as genomic_module
           import matrix_inverse
           import numpy as np
-          from hpmatrix import (
+          from qgmatrix import (
               RelationshipMatrix,
               build_a,
               build_a_inverse,
@@ -67,8 +113,11 @@ jobs:
               select_g_inverse_method,
           )
 
-          for public_name in hpmatrix.__all__:
-              getattr(hpmatrix, public_name)
+          for public_name in qgmatrix.__all__:
+              getattr(qgmatrix, public_name)
+          assert importlib.util.find_spec("qgmatrix") is not None
+          retired_name = "".join(("hp", "matrix"))
+          assert importlib.util.find_spec(retired_name) is None
 
           class FakeBedBlock:
               def __init__(self, values):
@@ -235,7 +284,14 @@ jobs:
           assert select_g_inverse_method(1001, 500, 0.01).selected_method == "woodbury"
           assert select_g_inverse_method(1000, 500, 0.01).selected_method == "cholesky"
           PY
-          hpmatrix --help >/dev/null
-          python -m hpmatrix --help >/dev/null
+          qgmatrix --help | grep -F "Quantitative Genetics Matrix Toolkit" >/dev/null
+          python -m qgmatrix --help | grep -F "Quantitative Genetics Matrix Toolkit" >/dev/null
+          qgmatrix build_A --pedigree pedigree.txt --out cli_A.npz
+          python -c "from qgmatrix import load_relationship_matrix; assert load_relationship_matrix('cli_A.npz').kind == 'A'"
+          retired_cli="$(printf '\150\160\155\141\164\162\151\170')"
+          if command -v "$retired_cli" >/dev/null 2>&1; then
+            echo "Retired console entry point is still installed" >&2
+            exit 1
+          fi
           python -m build_all_matrices --help >/dev/null
           python -m matrix_inverse >/dev/null

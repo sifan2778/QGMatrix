@@ -282,8 +282,8 @@ class HMatrixBuilder:
         """Build ``H`` using the Martini block formulation.
 
         ``lambda_reg=0`` is the canonical formulation and therefore the default.
-        A positive value retains HPmatrix's historical compatibility behavior,
-        which adds the same diagonal ridge to both A22 and G22 before inversion.
+        A positive value retains the historical dual-ridge behavior, which adds
+        the same diagonal ridge to both A22 and G22 before inversion.
         """
 
         tau = _finite_real_option(tau, "tau")
@@ -339,8 +339,8 @@ def build_hd_matrix(
 ) -> tuple[np.ndarray, Sequence[Any]]:
     """Build H_D with canonical zero-ridge or explicit legacy regularization.
 
-    Positive ``lambda_reg`` values apply the historical HPmatrix compatibility
-    ridge to both D_A22 and D_G22; they are not part of the canonical formula.
+    Positive ``lambda_reg`` values apply the historical dual-ridge behavior to
+    both D_A22 and D_G22; they are not part of the canonical formula.
     """
 
     builder = HMatrixBuilder(D_A, ids_DA, D_G, ids_DG)

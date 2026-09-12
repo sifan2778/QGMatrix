@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import hpmatrix.api as matrix_api
-import hpmatrix.genomic as genomic
+import qgmatrix.api as matrix_api
+import qgmatrix.genomic as genomic
 
 GENOTYPES = np.array(
     [
@@ -94,7 +94,10 @@ def test_plink_builders_raise_import_error_for_missing_optional_dependency(
 ):
     monkeypatch.setattr(genomic, "Bed", None)
 
-    with pytest.raises(ImportError, match=r"pip install 'hpmatrix\[plink\]'"):
+    with pytest.raises(
+        ImportError,
+        match=r"pip install 'quantitative-genetics-matrix-toolkit\[plink\]'",
+    ):
         builder("genotypes")
 
 

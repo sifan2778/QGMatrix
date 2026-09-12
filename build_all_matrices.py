@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source-compatible API and CLI shim for :mod:`hpmatrix`.
+"""Source-compatible API and CLI shim for :mod:`qgmatrix`.
 
 Existing imports and ``python build_all_matrices.py ...`` commands continue to
 work while the implementation is maintained in focused package modules.  The
@@ -9,8 +9,8 @@ pass ``lambda_reg=1e-4`` to reproduce that result.
 
 from __future__ import annotations
 
-import hpmatrix.cli as _package_cli
-from hpmatrix import (
+import qgmatrix.cli as _package_cli
+from qgmatrix import (
     CONFIG,
     HMatrixBuilder,
     build_a_matrix_tabular,
@@ -27,8 +27,8 @@ from hpmatrix import (
     run_matrix_pipeline,
     save_matrix,
 )
-from hpmatrix import main as _package_main
-from hpmatrix import run_from_config as _package_run_from_config
+from qgmatrix import main as _package_main
+from qgmatrix import run_from_config as _package_run_from_config
 
 _CLI_DEPENDENCIES = (
     "CONFIG",

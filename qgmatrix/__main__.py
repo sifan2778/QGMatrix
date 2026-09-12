@@ -1,4 +1,4 @@
-"""Support ``python -m hpmatrix``."""
+"""Support ``python -m qgmatrix``."""
 
 from .cli import main
 

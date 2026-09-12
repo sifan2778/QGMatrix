@@ -3,11 +3,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import hpmatrix
-import hpmatrix.api as api
-import hpmatrix.genomic as genomic
-import hpmatrix.genomic_inverse as genomic_inverse
-from hpmatrix.provenance import is_sha256_fingerprint, matrix_definition_policy
+import qgmatrix
+import qgmatrix.api as api
+import qgmatrix.genomic as genomic
+import qgmatrix.genomic_inverse as genomic_inverse
+from qgmatrix.provenance import is_sha256_fingerprint, matrix_definition_policy
 
 WOODBURY_GENOTYPES = np.array(
     [
@@ -101,10 +101,10 @@ def _expected_inverse(markers, bending_val=0.0, lambda_reg=0.0):
 
 
 def test_package_exports_genomic_inverse_api():
-    assert hpmatrix.build_g_inverse is api.build_g_inverse
-    assert hpmatrix.build_g_inverse_vanraden is genomic_inverse.build_g_inverse_vanraden
-    assert hpmatrix.select_g_inverse_method is genomic_inverse.select_g_inverse_method
-    assert hpmatrix.DEFAULT_MAX_INVERSE_RESIDUAL == 1e-8
+    assert qgmatrix.build_g_inverse is api.build_g_inverse
+    assert qgmatrix.build_g_inverse_vanraden is genomic_inverse.build_g_inverse_vanraden
+    assert qgmatrix.select_g_inverse_method is genomic_inverse.select_g_inverse_method
+    assert qgmatrix.DEFAULT_MAX_INVERSE_RESIDUAL == 1e-8
 
 
 def test_woodbury_residual_quality_gate_rejects_an_unreliable_inverse(fake_bed):
@@ -540,5 +540,8 @@ def test_public_g_inverse_can_be_saved_and_reloaded_in_every_format(
 def test_missing_plink_dependency_remains_a_catchable_import_error(monkeypatch):
     monkeypatch.setattr(genomic, "Bed", None)
 
-    with pytest.raises(ImportError, match=r"pip install 'hpmatrix\[plink\]'"):
+    with pytest.raises(
+        ImportError,
+        match=r"pip install 'quantitative-genetics-matrix-toolkit\[plink\]'",
+    ):
         api.build_g_inverse("genotypes")

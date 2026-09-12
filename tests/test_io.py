@@ -3,10 +3,10 @@ import json
 import numpy as np
 import pytest
 
-from hpmatrix import io as matrix_io
-from hpmatrix import load_matrix_metadata, load_matrix_with_ids, save_matrix
-from hpmatrix.api import load_relationship_matrix
-from hpmatrix.provenance import (
+from qgmatrix import io as matrix_io
+from qgmatrix import load_matrix_metadata, load_matrix_with_ids, save_matrix
+from qgmatrix.api import load_relationship_matrix
+from qgmatrix.provenance import (
     UNVERIFIED_PROVENANCE_STATUS,
     VERIFIED_PROVENANCE_STATUS,
     is_sha256_fingerprint,
@@ -78,7 +78,7 @@ def test_npz_matrix_ids_and_metadata_round_trip(tmp_path):
             "provenance_status",
         }
     } == {
-        "format": "HPmatrix",
+        "format": "Quantitative Genetics Matrix Toolkit",
         "format_version": 1,
         "marker_count": 42,
         "matrix_kind": "G",
@@ -114,6 +114,14 @@ def test_matrix_fingerprint_preserves_integer_precision_and_dtype():
     ) == matrix_fingerprint(
         integer_matrix[np.ix_(order, order)],
         reordered_ids,
+    )
+
+
+def test_qgmatrix_matrix_fingerprint_protocol_known_vector():
+    matrix = np.array([[1.0, 0.25], [0.25, 1.5]], dtype=np.float64)
+
+    assert matrix_fingerprint(matrix, ["001", "animal-B"]) == (
+        "sha256:c3e45617a1cc5c1f684ad6db6dcbbae9cceca96a3f1383b0a84f075455a65ae3"
     )
 
 
@@ -169,7 +177,7 @@ def test_npz_save_rejects_conflicting_reserved_metadata(tmp_path, metadata):
 def test_npz_save_accepts_matching_reserved_metadata(tmp_path):
     path = tmp_path / "matching.npz"
     metadata = {
-        "format": "HPmatrix",
+        "format": "Quantitative Genetics Matrix Toolkit",
         "format_version": 1,
         "matrix_name": "A",
         "matrix_kind": "A",
@@ -256,8 +264,8 @@ def test_metadata_loader_rejects_malformed_npz_metadata(tmp_path, serialized):
     "metadata",
     [
         {"format": "another-tool", "format_version": 1},
-        {"format": "HPmatrix", "format_version": 2},
-        {"format": "HPmatrix", "format_version": True},
+        {"format": "Quantitative Genetics Matrix Toolkit", "format_version": 2},
+        {"format": "Quantitative Genetics Matrix Toolkit", "format_version": True},
     ],
 )
 def test_metadata_loader_rejects_unknown_format_or_version(tmp_path, metadata):
@@ -273,6 +281,37 @@ def test_metadata_loader_rejects_unknown_format_or_version(tmp_path, metadata):
         load_matrix_metadata(str(path))
 
 
+def test_pre_0_2_npz_brand_is_rejected_by_all_metadata_aware_loaders(tmp_path):
+    path = tmp_path / "pre-0.2.npz"
+    retired_format = "".join(("HP", "matrix"))
+    metadata = {"format": retired_format, "format_version": 1}
+    np.savez(
+        path,
+        matrix=np.eye(1),
+        ids=np.array(["a"]),
+        metadata=np.array(json.dumps(metadata)),
+    )
+
+    for loader in (
+        load_matrix_metadata,
+        load_matrix_with_ids,
+        load_relationship_matrix,
+    ):
+        with pytest.raises(ValueError, match="format"):
+            loader(path)
+
+    output_path = tmp_path / "must-not-write.npz"
+    with pytest.raises(ValueError, match="冲突"):
+        save_matrix(
+            np.eye(1),
+            ["a"],
+            str(output_path),
+            matrix_name="A",
+            metadata=metadata,
+        )
+    assert not output_path.exists()
+
+
 @pytest.mark.parametrize(
     ("identity", "message"),
     [
@@ -284,7 +323,11 @@ def test_metadata_loader_rejects_unknown_format_or_version(tmp_path, metadata):
 )
 def test_metadata_loader_rejects_invalid_matrix_identity(tmp_path, identity, message):
     path = tmp_path / "invalid-identity.npz"
-    metadata = {"format": "HPmatrix", "format_version": 1, **identity}
+    metadata = {
+        "format": "Quantitative Genetics Matrix Toolkit",
+        "format_version": 1,
+        **identity,
+    }
     np.savez(
         path,
         matrix=np.eye(1),

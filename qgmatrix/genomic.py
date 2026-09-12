@@ -28,7 +28,8 @@ def _require_bed_reader() -> Any:
     if Bed is None:
         raise ImportError(
             "未安装 pysnptools，无法处理 PLINK 文件；"
-            "请运行 `python -m pip install 'hpmatrix[plink]'`。"
+            "请运行 `python -m pip install "
+            "'quantitative-genetics-matrix-toolkit[plink]'`。"
         )
     return Bed
 

@@ -11,9 +11,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import hpmatrix.api as api
-import hpmatrix.cli as cli
-from hpmatrix.provenance import artifact_fingerprint, matrix_definition_policy
+import qgmatrix.api as api
+import qgmatrix.cli as cli
+from qgmatrix.provenance import artifact_fingerprint, matrix_definition_policy
 
 
 def _pedigree() -> pd.DataFrame:
@@ -569,7 +569,7 @@ def test_new_pedigree_inverse_cli_commands_smoke(
     pedigree = tmp_path / "pedigree.txt"
     _pedigree().to_csv(pedigree, sep=" ", header=False, index=False)
     output = tmp_path / f"{command}.npz"
-    monkeypatch.setattr(sys, "argv", ["hpmatrix", *args(pedigree, output)])
+    monkeypatch.setattr(sys, "argv", ["qgmatrix", *args(pedigree, output)])
     cli.main()
     result = api.load_relationship_matrix(output)
     assert result.kind == kind
@@ -584,7 +584,7 @@ def test_new_dg_inverse_cli_csv_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_DG_inverse",
             "--genotype",
             str(genotype),
@@ -611,7 +611,7 @@ def test_new_h_inverse_cli_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_A",
             "--pedigree",
             str(pedigree),
@@ -624,7 +624,7 @@ def test_new_h_inverse_cli_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_A_inverse",
             "--pedigree",
             str(pedigree),
@@ -646,7 +646,7 @@ def test_new_h_inverse_cli_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_H_inverse",
             "--amatrix",
             str(additive_path),
@@ -684,7 +684,7 @@ def test_new_hd_inverse_cli_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_DA",
             "--pedigree",
             str(pedigree),
@@ -697,7 +697,7 @@ def test_new_hd_inverse_cli_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_DA_inverse",
             "--pedigree",
             str(pedigree),
@@ -721,7 +721,7 @@ def test_new_hd_inverse_cli_smoke(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "hpmatrix",
+            "qgmatrix",
             "build_HD_inverse",
             "--damatrix",
             str(pedigree_path),

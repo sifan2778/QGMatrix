@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import matrix_inverse as legacy_linalg
-from hpmatrix import linalg
+from qgmatrix import linalg
 
 LEGACY_PUBLIC_FUNCTIONS = (
     "InverseResult",
@@ -464,7 +464,7 @@ def test_original_self_check_passes(capsys):
     linalg.run_self_check()
 
     output = capsys.readouterr().out
-    assert "HPmatrix_verified 自检..." in output
+    assert "Quantitative Genetics Matrix Toolkit 数值内核自检..." in output
     assert "[OK] 全部通过" in output
 
 
@@ -528,10 +528,10 @@ def test_legacy_module_reexports_package_functions():
 
 
 def test_package_reexports_strict_inverse_api():
-    import hpmatrix
+    import qgmatrix
 
-    assert hpmatrix.InverseResult is linalg.InverseResult
-    assert hpmatrix.invert_spd is linalg.invert_spd
+    assert qgmatrix.InverseResult is linalg.InverseResult
+    assert qgmatrix.invert_spd is linalg.invert_spd
 
 
 def test_legacy_script_still_runs_self_check(capsys):
@@ -540,7 +540,7 @@ def test_legacy_script_still_runs_self_check(capsys):
     runpy.run_path(str(script), run_name="__main__")
 
     output = capsys.readouterr().out
-    assert "HPmatrix_verified 自检..." in output
+    assert "Quantitative Genetics Matrix Toolkit 数值内核自检..." in output
     assert "[OK] 全部通过" in output
 
 
@@ -558,7 +558,7 @@ class BlockPandas(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockPandas())
 import matrix_inverse
-from hpmatrix import linalg
+from qgmatrix import linalg
 assert matrix_inverse.safe_inv_spd is linalg.safe_inv_spd
 assert matrix_inverse.InverseResult is linalg.InverseResult
 assert matrix_inverse.invert_spd is linalg.invert_spd

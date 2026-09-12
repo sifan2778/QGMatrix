@@ -9,7 +9,7 @@ uses that exact structure while still emitting the complete dense inverse
 required by downstream software.
 
 This is a full-sib class compression of
-:func:`hpmatrix.pedigree.build_d_matrix_from_pedigree`; it is not a
+:func:`qgmatrix.pedigree.build_d_matrix_from_pedigree`; it is not a
 Henderson-style direct construction of a general dominance inverse.
 """
 

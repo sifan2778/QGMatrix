@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 
+from ._branding import PRODUCT_NAME
 from ._logging import log
 from .api import (
     build_a_inverse,
@@ -43,20 +44,14 @@ from .provenance import (
 )
 from .single_step import HMatrixBuilder, build_hd_matrix
 
-# Retained as one shared mutable object for legacy callers. New code should pass
-# paths and parameters explicitly through the CLI or Python API.
+# Retained as one shared mutable object for script callers. New code should pass
+# paths and parameters explicitly through the CLI or Python API. Neutral defaults
+# avoid embedding a developer- or cluster-specific checkout path in the package.
 CONFIG = {
     "enabled": False,
-    "pedigree_file": os.path.expanduser(
-        "~/HET01/AGHmatrix实验/AGHmatrix-master/HPmatrix/"
-        "simulation_data/sim_pedigree.txt"
-    ),
-    "plink_prefix": os.path.expanduser(
-        "~/HET01/AGHmatrix实验/AGHmatrix-master/HPmatrix/simulation_data/sim_genotype"
-    ),
-    "out_prefix": os.path.expanduser(
-        "~/HET01/AGHmatrix实验/AGHmatrix-master/HPmatrix/output_results/matrix"
-    ),
+    "pedigree_file": None,
+    "plink_prefix": None,
+    "out_prefix": "output/matrix",
     "tau": 1.0,
     "omega": 1.0,
     "lambda_reg": 0.0,
@@ -525,7 +520,8 @@ def _register_invert(subparsers) -> None:
     command_parser.add_argument(
         "--matrix-name",
         default=None,
-        help="Logical matrix name; inferred from HPmatrix NPZ metadata when omitted",
+        help=f"Logical matrix name; inferred from {PRODUCT_NAME} NPZ metadata "
+        "when omitted",
     )
     command_parser.add_argument(
         "--lambda_reg",
@@ -608,10 +604,11 @@ def _register_run_all(subparsers) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the legacy-compatible argument parser."""
+    """Create the command-line parser."""
 
     parser = argparse.ArgumentParser(
-        description="Unified Matrix Builder (A, D_A, G, D_G, E, H, H_D)"
+        prog="qgmatrix",
+        description=(f"{PRODUCT_NAME}: build and invert A, D_A, G, D_G, E, H, and H_D"),
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
     registrars = (

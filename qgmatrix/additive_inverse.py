@@ -224,9 +224,9 @@ def build_a_inverse_from_pedigree(
 
     Missing parents are completed and all individuals are placed in the
     deterministic parent-before-offspring order produced by
-    :func:`hpmatrix.pedigree.renumber_pedigree`.  Returned IDs always use that
+    :func:`qgmatrix.pedigree.renumber_pedigree`.  Returned IDs always use that
     order.  The inverse is Henderson's direct construction for precisely the
-    tabular ``A`` defined by :func:`hpmatrix.pedigree.build_a_matrix_tabular`.
+    tabular ``A`` defined by :func:`qgmatrix.pedigree.build_a_matrix_tabular`.
     """
 
     residual_tolerance = _validated_max_inverse_residual(max_residual)

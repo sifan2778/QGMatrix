@@ -2,9 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import hpmatrix.pedigree_inverse as pedigree_inverse
-from hpmatrix.linalg import invert_spd
-from hpmatrix.pedigree import build_d_matrix_from_pedigree
+import qgmatrix.pedigree_inverse as pedigree_inverse
+from qgmatrix.linalg import invert_spd
+from qgmatrix.pedigree import build_d_matrix_from_pedigree
 
 
 def _compressed_pedigree() -> pd.DataFrame:

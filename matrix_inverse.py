@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Backward-compatible entry point for :mod:`hpmatrix.linalg`."""
+"""Backward-compatible entry point for :mod:`qgmatrix.linalg`."""
 
-from hpmatrix.linalg import (
+from qgmatrix.linalg import (
     InverseResult,
     cg_solve,
     invert_spd,

@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import hpmatrix.dominance_inverse as dominance_inverse
-import hpmatrix.genomic as genomic
+import qgmatrix.dominance_inverse as dominance_inverse
+import qgmatrix.genomic as genomic
 
 WOODBURY_GENOTYPES = np.array(
     [
@@ -562,7 +562,10 @@ def test_builder_rejects_bad_genotypes_duplicate_ids_and_zero_information(fake_b
 def test_missing_plink_dependency_is_a_catchable_import_error(monkeypatch):
     monkeypatch.setattr(genomic, "Bed", None)
 
-    with pytest.raises(ImportError, match=r"pip install 'hpmatrix\[plink\]'"):
+    with pytest.raises(
+        ImportError,
+        match=r"pip install 'quantitative-genetics-matrix-toolkit\[plink\]'",
+    ):
         dominance_inverse.build_dg_inverse_vitezica("genotypes")
 
 

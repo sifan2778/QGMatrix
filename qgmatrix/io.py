@@ -12,6 +12,7 @@ from typing import Any, Sequence
 import numpy as np
 import pandas as pd
 
+from ._branding import PRODUCT_NAME
 from ._logging import log
 from .provenance import (
     UNVERIFIED_PROVENANCE_STATUS,
@@ -23,7 +24,7 @@ from .provenance import (
 from .validation import normalize_ids, validate_relationship_matrix
 
 _SUPPORTED_SUFFIXES = frozenset({".csv", ".npy", ".npz"})
-_NPZ_FORMAT = "HPmatrix"
+_NPZ_FORMAT = PRODUCT_NAME
 _NPZ_FORMAT_VERSION = 1
 
 
@@ -146,7 +147,7 @@ def _metadata_from_npz_archive(archive: Any) -> dict[str, Any]:
     if not isinstance(metadata, dict):
         raise ValueError("NPZ metadata 的 JSON 顶层必须是对象")
     if metadata.get("format") != _NPZ_FORMAT:
-        raise ValueError("NPZ metadata 的 format 不是 HPmatrix")
+        raise ValueError(f"NPZ metadata 的 format 不是 {PRODUCT_NAME}")
     format_version = metadata.get("format_version")
     if (
         isinstance(format_version, bool)
@@ -154,7 +155,7 @@ def _metadata_from_npz_archive(archive: Any) -> dict[str, Any]:
         or format_version != _NPZ_FORMAT_VERSION
     ):
         raise ValueError(
-            f"不支持的 HPmatrix NPZ metadata format_version: {format_version!r}"
+            f"不支持的 {PRODUCT_NAME} NPZ metadata format_version: {format_version!r}"
         )
     matrix_name = metadata.get("matrix_name")
     matrix_kind = metadata.get("matrix_kind")
@@ -273,7 +274,7 @@ def load_matrix_with_ids(
 
 
 def load_matrix_metadata(path: str) -> dict[str, Any]:
-    """Inspect raw JSON metadata from an HPmatrix NPZ, or return an empty mapping.
+    """Inspect metadata from a Toolkit NPZ, or return an empty mapping.
 
     CSV and NPY deliberately carry no embedded metadata.  An NPZ produced by
     older or third-party code may also omit it; malformed metadata is rejected
@@ -281,7 +282,7 @@ def load_matrix_metadata(path: str) -> dict[str, Any]:
 
     This lightweight inspector intentionally does not read or hash the dense
     matrix, so it does not authenticate ``matrix_fingerprint`` or the artifact
-    envelope.  Use :func:`hpmatrix.api.load_relationship_matrix` before relying
+    envelope.  Use :func:`qgmatrix.api.load_relationship_matrix` before relying
     on provenance or numerical contents.
     """
 

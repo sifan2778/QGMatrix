@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-import hpmatrix.single_step as single_step
-from hpmatrix.single_step import HMatrixBuilder, build_hd_matrix
+import qgmatrix.single_step as single_step
+from qgmatrix.single_step import HMatrixBuilder, build_hd_matrix
 
 PEDIGREE_IDS = ["1", "2", "3", "4"]
 ADDITIVE = np.array(

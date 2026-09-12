@@ -1,8 +1,10 @@
-# HPmatrix：关系矩阵构建与线性系统求解
+# Quantitative Genetics Matrix Toolkit
 
-HPmatrix 将系谱与基因型关系矩阵的构建、可审计的专用/通用稠密矩阵求逆、CG/PCG 线性系统求解整合为 Python 包、脚本与函数接口。本 README 用于团队交接，说明当前实现的架构、数据约定、运行方法和验证边界。
+面向数量遗传学的关系矩阵构建、导出与线性系统工具包。
 
-**维护者：陈思凡 · 文档更新：2026-09-09**
+Quantitative Genetics Matrix Toolkit 将系谱与基因型关系矩阵的构建、可审计的专用/通用稠密矩阵求逆、CG/PCG 线性系统求解整合为 Python 包、脚本与函数接口。产品与文档使用完整名称；只有 Python 导入和命令行使用简短代码名 `qgmatrix`。本 README 用于团队交接，说明当前实现的架构、数据约定、运行方法和验证边界。
+
+**维护者：陈思凡 · 文档更新：2026-09-12**
 
 > 当前交接状态：可安装的研究预览版。模块拆分、七类矩阵的统一 Python API、三种输出格式、完整逆矩阵导出，以及 A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 的专用稠密入口已经落地；跨软件黄金数据、近交 D_A、稀疏/因子化输出、专用软件适配、求解器状态和正式性能基准仍待完成，详见第 9 节。
 
@@ -76,13 +78,13 @@ flowchart TD
     SAVE --> SOLVE[linalg: CG / PCG]
 ```
 
-代码已按职责拆分为可安装的 `hpmatrix` 包。根目录两个旧脚本保留公开 import、命令名称和参数位置，但 0.1 版有意修复了会改变科学结果的默认值与错误输入行为；H/H_D 旧默认需显式传 `lambda_reg=1e-4`。新实现不再继续堆入旧脚本，旧脚本偶然暴露的 `np`、`pd` 等依赖名不属于公开 API。
+代码已按职责拆分为可安装的 `qgmatrix` 包。根目录两个脚本保留公开 import、命令名称和参数位置，但 0.1 版曾有意修复会改变科学结果的默认值与错误输入行为；H/H_D 的历史默认需显式传 `lambda_reg=1e-4`。新实现不再继续堆入根脚本，脚本偶然暴露的 `np`、`pd` 等依赖名不属于公开 API。
 
 ### 2.1 文件职责
 
 ```text
-HPmatrix/
-├── hpmatrix/
+<project-root>/
+├── qgmatrix/
 │   ├── pedigree.py               # 系谱读取、排序、A、D_A
 │   ├── additive_inverse.py       # Henderson 直接构造完整稠密 A 逆
 │   ├── pedigree_inverse.py       # 当前 D_A 的全同胞类压缩/Cholesky 逆
@@ -99,12 +101,12 @@ HPmatrix/
 │   ├── validation.py             # ID、形状、有限值与对称性契约
 │   ├── pipeline.py               # 全矩阵流水线
 │   ├── cli.py                    # 参数解析与命令分派
-│   └── __main__.py               # python -m hpmatrix
+│   └── __main__.py               # python -m qgmatrix
 ├── build_all_matrices.py         # 旧构建 API/CLI 兼容入口
 ├── matrix_inverse.py             # 旧求解 API/自检兼容入口
 ├── tests/                        # characterization 与数值回归测试
 ├── docs/maintenance-audit.md     # 功能、算法和性能维护审计
-├── pyproject.toml                # 包元数据、依赖与 hpmatrix 命令
+├── pyproject.toml                # 包元数据、依赖与 qgmatrix 命令
 └── README.md
 ```
 
@@ -113,7 +115,7 @@ HPmatrix/
 包级 `build_*` 函数统一返回 `RelationshipMatrix`。对象包含 `.matrix`、`.ids`、`.kind`、`.metadata`；`.save()` 保留 ID 顺序，`.inverse()` 返回同样可保存的带标签对象，并在 `.diagnostics` 中记录方法、秩、λ 与残差。专用逆函数保留系谱、基因型因子或 single-step 分块结构，避免把所有问题都降级为通用 n×n 分解。
 
 ```python
-from hpmatrix import (
+from qgmatrix import (
     build_a,
     build_a_inverse,
     build_da,
@@ -199,9 +201,18 @@ H 要求 G 的所有 ID 都存在于 A 中，允许 G 只覆盖部分系谱个�
 
 项目现已提供 `pyproject.toml`。核心安装不强制引入 PLINK 读取器；构建 G/D_G 时再安装 `plink` extra。
 
+分发元数据使用完整名称对应的规范化名称，代码入口保持简短。当前从仓库安装：
+
+```bash
+python -m pip install .
+qgmatrix --help
+```
+
+正式发布到 Python 包索引后，安装名为 `quantitative-genetics-matrix-toolkit`；本文不把尚未发布的索引包写成当前可用下载源。
+
 | 用途 | 依赖 |
 |---|---|
-| 仅 `matrix_inverse.py` / `hpmatrix.linalg` 求逆与求解 | Python、NumPy、SciPy |
+| 仅 `matrix_inverse.py` / `qgmatrix.linalg` 求逆与求解 | Python、NumPy、SciPy |
 | A、D_A、H、H_D、CSV/NPY/NPZ I/O 与统一 CLI | 另需 pandas（完整核心包会安装） |
 | PLINK G/D_G 构建 | 另需 `pysnptools` |
 | 测试 | 另需 `pytest` |
@@ -220,7 +231,11 @@ python -m pytest -q
 python -m pip install -e ".[plink,test]"
 ```
 
-`pyproject.toml` 中的版本是当前兼容下限声明；GitHub CI 覆盖 Linux 上的 Python 3.10、3.12 和 3.13，并从构建后的 wheel 外部检查新旧入口。本轮测试已覆盖专用稠密逆、通用逆、API/CLI、输出往返与输入错误；最终通过数以最终 CI 为准，不在合并前文档中预填。真实 PLINK fixture 和 Windows/macOS CI 仍未进入支持矩阵。
+`pyproject.toml` 中的版本是当前兼容下限声明；GitHub CI 覆盖 Linux 上的 Python 3.10、3.12 和 3.13，并从构建后的 wheel 外部检查 `qgmatrix` 包、CLI 与根脚本入口。本轮测试已覆盖专用稠密逆、通用逆、API/CLI、输出往返与输入错误；最终通过数以最终 CI 为准，不在合并前文档中预填。真实 PLINK fixture 和 Windows/macOS CI 仍未进入支持矩阵。
+
+### 3.1 0.2.0 命名迁移边界
+
+0.2.0 是一次有意的硬切迁移：代码命名空间、CLI、NPZ `format` 与确定性指纹域同时切换。0.1.x 的导入入口和带旧格式标识或旧指纹的 NPZ 不再读取，也不提供别名；请从原始系谱/基因型重建矩阵，或在升级前用旧环境导出 CSV/NPY 后再导入。这样可保证源码、wheel 与新产物中只有一套当前名称，避免长期维护双重身份。
 
 HPC4 只用于本地黄金测试通过后的规模、病态矩阵和跨软件验证。所有连接、提交和控制只经 HOM03；分区、资源和 Module 在每次提交前动态发现，重任务不得在登录 shell 运行。详见 `docs/maintenance-audit.md` 第 8 节。
 
@@ -271,7 +286,7 @@ NPY 更适合只需要数值与 ID 的快速交换；CSV 适合小矩阵检查�
 
 ## 5. 快速开始与命令行用法
 
-下列示例使用安装后提供的 `hpmatrix` 命令；`python -m hpmatrix` 等价。根目录 `python build_all_matrices.py` 仍作为旧命令兼容入口。
+下列示例使用安装后提供的 `qgmatrix` 命令；`python -m qgmatrix` 等价。根目录 `python build_all_matrices.py` 仍作为脚本兼容入口。
 
 ### 5.1 最小可运行示例：系谱 → A → 自检
 
@@ -286,11 +301,11 @@ cat > handoff_demo/input/pedigree.txt <<'PED'
 4 1 2
 PED
 
-hpmatrix build_A \
+qgmatrix build_A \
   --pedigree handoff_demo/input/pedigree.txt \
   --out handoff_demo/output/A.npz
 
-hpmatrix build_A_inverse \
+qgmatrix build_A_inverse \
   --pedigree handoff_demo/input/pedigree.txt \
   --out handoff_demo/output/A_inverse.npz
 ```
@@ -304,7 +319,7 @@ hpmatrix build_A_inverse \
 0.5  0.5  0.5  1.0
 ```
 
-逆文件会记录 Henderson 方法、秩、孟德尔抽样方差范围和结构化 identity 残差。若只有已保存的 A 而没有系谱，仍可使用通用 `hpmatrix invert`；另可运行 `python matrix_inverse.py` 执行随机 SPD 矩阵的 Cholesky、CG 和 PCG 自检，但它不替代七类矩阵的完整测试套件。
+逆文件会记录 Henderson 方法、秩、孟德尔抽样方差范围和结构化 identity 残差。若只有已保存的 A 而没有系谱，仍可使用通用 `qgmatrix invert`；另可运行 `python matrix_inverse.py` 执行随机 SPD 矩阵的 Cholesky、CG 和 PCG 自检，但它不替代七类矩阵的完整测试套件。
 
 ### 5.2 单独构建各类矩阵
 
@@ -313,56 +328,56 @@ hpmatrix build_A_inverse \
 ```bash
 mkdir -p output
 
-hpmatrix build_A \
+qgmatrix build_A \
   --pedigree data/pedigree.txt --out output/A.npz
 
-hpmatrix build_A_inverse \
+qgmatrix build_A_inverse \
   --pedigree data/pedigree.txt --out output/A_inverse.npz
 
-hpmatrix build_DA \
+qgmatrix build_DA \
   --pedigree data/pedigree.txt --out output/DA.npz
 
-hpmatrix build_DA_inverse \
+qgmatrix build_DA_inverse \
   --pedigree data/pedigree.txt --method auto \
   --lambda-reg 0 --fallback raise --out output/DA_inverse.npz
 
-hpmatrix build_G \
+qgmatrix build_G \
   --bfile data/geno --bending 0.01 --out output/G.npz
 
 # 从基因型源直接构建精确稠密 G 逆；auto 会记录实际后端和选择原因
-hpmatrix build_G_inverse \
+qgmatrix build_G_inverse \
   --bfile data/geno --bending 0.01 --lambda-reg 0 \
   --method auto --block-size 2048 --max-residual 1e-8 \
   --out output/G_inverse.npz
 
 # build_DG 是规范名称；旧命令 build_D 仍保留一个兼容周期
-hpmatrix build_DG \
+qgmatrix build_DG \
   --bfile data/geno --bending 0.01 --out output/DG.npz
 
 # --genotype 同时接受 PLINK 前缀和含首列 ID 的基因型 CSV
-hpmatrix build_DG_inverse \
+qgmatrix build_DG_inverse \
   --genotype data/geno --bending 0.01 --lambda-reg 0 \
   --method auto --block-size 2048 --out output/DG_inverse.npz
 
-hpmatrix build_E \
+qgmatrix build_E \
   --gmatrix output/G.npz --out output/E.npz
 
-hpmatrix build_H \
+qgmatrix build_H \
   --amatrix output/A.npz --gmatrix output/G.npz \
   --tau 1.0 --omega 1.0 --lambda_reg 0 \
   --out output/H.npz
 
-hpmatrix build_H_inverse \
+qgmatrix build_H_inverse \
   --amatrix output/A.npz --gmatrix output/G.npz \
   --ainverse output/A_inverse.npz --ginverse output/G_inverse.npz \
   --tau 1.0 --omega 1.0 --out output/H_inverse.npz
 
-hpmatrix build_HD \
+qgmatrix build_HD \
   --damatrix output/DA.npz --dgmatrix output/DG.npz \
   --tau 1.0 --omega 1.0 --lambda_reg 0 \
   --out output/HD.npz
 
-hpmatrix build_HD_inverse \
+qgmatrix build_HD_inverse \
   --damatrix output/DA.npz --dgmatrix output/DG.npz \
   --dainverse output/DA_inverse.npz --dginverse output/DG_inverse.npz \
   --tau 1.0 --omega 1.0 --out output/HD_inverse.npz
@@ -373,7 +388,7 @@ H/H_D 原矩阵构建器默认不再隐式正则化 A22/G22，符合当前选定
 ### 5.3 一次构建全部矩阵
 
 ```bash
-hpmatrix run_all \
+qgmatrix run_all \
   --pedigree data/pedigree.txt \
   --bfile data/geno \
   --out_prefix output/matrix \
@@ -386,14 +401,14 @@ hpmatrix run_all \
 也可自动识别输入：
 
 ```bash
-hpmatrix run_smart \
+qgmatrix run_smart \
   --input data/pedigree.txt data/geno.bed \
   --out_prefix output/matrix --output-format npz
 ```
 
 `run_smart` 主要依赖扩展名进行识别；明确知道输入类型时，优先使用 `run_all` 或单矩阵命令。流水线会在创建目录或写文件前检查输入：无输入、缺失系谱、不完整的 PLINK `.bed/.bim/.fam` 三件套，以及无法产生任何结果的配置都会明确失败。合法的 pedigree-only、PLINK-only 和 CSV-only D_G 部分流水线仍受支持。
 
-查看参数：`hpmatrix --help` 或 `hpmatrix build_H --help`。
+查看参数：`qgmatrix --help` 或 `qgmatrix build_H --help`。
 
 ### 5.4 参数含义
 
@@ -420,18 +435,18 @@ hpmatrix run_smart \
 
 旧版 H/H_D 默认结果需要复现时，明确传 `--lambda_reg 1e-4`。旧 CSV D_G 的固定 ridge 结果可用 `bending_val=0.001` 或 `--bending 0.001` 重现；当前 CSV/BED 默认均为 0。上述兼容值都不应被解释为 canonical 默认值。
 
-旧模块 `build_all_matrices.py` 继续导出共享的 `CONFIG`。默认 `enabled=False`；调用前把 `CONFIG["enabled"]` 改为 True 后，程序优先执行内部配置并忽略正常 CLI 分派。新代码也可从 `hpmatrix.CONFIG` 访问同一个字典；团队交接建议保持 False，以命令行或函数参数传入路径。
+旧模块 `build_all_matrices.py` 继续导出共享的 `CONFIG`。默认 `enabled=False`；调用前把 `CONFIG["enabled"]` 改为 True 后，程序优先执行内部配置并忽略正常 CLI 分派。新代码也可从 `qgmatrix.CONFIG` 访问同一个字典；团队交接建议保持 False，以命令行或函数参数传入路径。
 
 ## 6. 求逆与 CG/PCG 用法
 
-完整逆既可通过带标签 Python API，也可通过 `hpmatrix invert` 从 CSV、NPY 或 NPZ 输入直接生成。A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 另有专用入口；它们分别利用系谱、基因型因子或 single-step 分块结构。直接执行 `python matrix_inverse.py` 仍只运行旧自检。
+完整逆既可通过带标签 Python API，也可通过 `qgmatrix invert` 从 CSV、NPY 或 NPZ 输入直接生成。A⁻¹、D_A⁻¹、G⁻¹、D_G⁻¹、H⁻¹、H_D⁻¹ 另有专用入口；它们分别利用系谱、基因型因子或 single-step 分块结构。直接执行 `python matrix_inverse.py` 仍只运行旧自检。
 
 ### 6.1 计算并保存完整逆矩阵
 
 Python API 会保留矩阵类型、ID、上游来源和数值诊断：
 
 ```python
-from hpmatrix import load_relationship_matrix
+from qgmatrix import load_relationship_matrix
 
 A = load_relationship_matrix("handoff_demo/output/A.npz")
 A_inv = A.inverse(
@@ -450,7 +465,7 @@ print(
 等价 CLI 为：
 
 ```bash
-hpmatrix invert \
+qgmatrix invert \
   --matrix handoff_demo/output/A.npz \
   --out handoff_demo/output/A_inverse.npz \
   --lambda_reg 0 --fallback raise --max-residual 1e-8
@@ -471,7 +486,7 @@ hpmatrix invert \
 `build_g_inverse` 返回可保存的 `RelationshipMatrix(kind="G_inverse")`。它和通用 `.inverse()` 的区别是：前者在调用时仍可从 PLINK 取得构建 G 所需的中心化基因型因子，因此可以选择 Woodbury；一个已经保存的 G 矩阵不包含这个因子，`G.inverse()`、`invert_matrix(G)` 和 CLI `invert` 只能走通用稠密求逆路径。
 
 ```python
-from hpmatrix import build_g_inverse
+from qgmatrix import build_g_inverse
 
 G_inv = build_g_inverse(
     "data/geno",
@@ -491,7 +506,7 @@ print(G_inv.metadata["total_ridge"])
 CLI 对应为：
 
 ```bash
-hpmatrix build_G_inverse \
+qgmatrix build_G_inverse \
   --bfile data/geno \
   --bending 0.01 --lambda-reg 0 \
   --method auto --block-size 2048 --max-residual 1e-8 \
@@ -538,7 +553,7 @@ $$
 实现直接累计右式，不对完整 A 做 O(n³) Cholesky；为得到与当前 tabular A 完全一致的亲本近交系数并生成残差证书，总体仍是 O(n²) 时间和 O(n²) 稠密输出空间。输出 ID 使用补全父母后的确定性 parent-before-offspring 顺序。
 
 ```python
-from hpmatrix import build_a_inverse
+from qgmatrix import build_a_inverse
 
 A_inv = build_a_inverse(
     "data/pedigree.txt",
@@ -575,7 +590,7 @@ $$
 这是稳定、可复现的维度政策，不是所有 BLAS、线程数和硬件上的实测速率交叉点。
 
 ```python
-from hpmatrix import build_da_inverse
+from qgmatrix import build_da_inverse
 
 D_A_inv = build_da_inverse(
     "data/pedigree.txt",
@@ -604,7 +619,7 @@ $$
 Woodbury 形式要求 `delta>0`。与样本中心化的 G 不同，原始零 ridge D_G 在 W 满行秩时可以正定，因此 `auto` 在 `delta=0` 时尝试严格 Cholesky；若秩不足则明确失败。`delta>0` 时，仅 `2q<n` 选择 Woodbury，`2q>=n` 选择 Cholesky，其中 q 是非零 Vitezica 编码列数。Cholesky 为 O(n³)，Woodbury 为 O(n²q+nq²+q³)，两者都返回同一个完整目标的精确稠密逆；该维度边界同样不是跨硬件性能承诺。
 
 ```python
-from hpmatrix import build_dg_inverse
+from qgmatrix import build_dg_inverse
 
 D_G_inv = build_dg_inverse(
     "data/genotype.csv",  # 也可写 PLINK 前缀 data/geno

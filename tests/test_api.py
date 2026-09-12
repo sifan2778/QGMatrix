@@ -4,11 +4,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import hpmatrix
-import hpmatrix.api as api
-import hpmatrix.genomic as genomic
-import hpmatrix.io as matrix_io
-from hpmatrix.provenance import artifact_fingerprint
+import qgmatrix
+import qgmatrix.api as api
+import qgmatrix.genomic as genomic
+import qgmatrix.io as matrix_io
+from qgmatrix.provenance import artifact_fingerprint
 
 
 def _pedigree():
@@ -38,7 +38,7 @@ def test_package_exports_the_stable_relationship_matrix_api():
     )
 
     for name in public_names:
-        assert getattr(hpmatrix, name) is getattr(api, name)
+        assert getattr(qgmatrix, name) is getattr(api, name)
 
 
 def test_high_level_builders_form_an_end_to_end_labelled_chain(tmp_path):
@@ -416,7 +416,7 @@ def test_npz_kind_cannot_be_silently_relabelled(tmp_path):
 
 def test_partial_inverse_diagnostics_are_not_silently_ignored(tmp_path):
     path = tmp_path / "broken_inverse.npz"
-    hpmatrix.save_matrix(
+    qgmatrix.save_matrix(
         np.eye(1),
         ["a"],
         path,

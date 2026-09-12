@@ -1,4 +1,4 @@
-"""Public Python API for HPmatrix.
+"""Public Python API for Quantitative Genetics Matrix Toolkit.
 
 The public objects are loaded lazily so importing a focused submodule does not
 pull in unrelated optional or heavy dependencies. In particular, the legacy
@@ -11,6 +11,7 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS = {
+    "PRODUCT_NAME": ("._branding", "PRODUCT_NAME"),
     "AUTO_DA_INVERSE_POLICY": (
         ".pedigree_inverse",
         "AUTO_DA_INVERSE_POLICY",
@@ -179,7 +180,7 @@ def __getattr__(name: str) -> Any:
 
     value = getattr(import_module(module_name, __name__), attribute_name)
     # CONFIG is intentionally not cached: if advanced callers replace the
-    # canonical object in hpmatrix.cli, package-level access follows it.
+    # canonical object in qgmatrix.cli, package-level access follows it.
     if name != "CONFIG":
         globals()[name] = value
     return value

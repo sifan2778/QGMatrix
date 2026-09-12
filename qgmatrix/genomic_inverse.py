@@ -3,7 +3,7 @@
 Woodbury must operate from the centered genotype factor ``Z``; a materialized
 ``G`` alone no longer contains that factorization.  This module therefore keeps
 the genomic-specific path separate from the generic dense inverse in
-``hpmatrix.linalg``.
+``qgmatrix.linalg``.
 """
 
 from __future__ import annotations

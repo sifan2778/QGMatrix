@@ -4,10 +4,10 @@ import sys
 import pytest
 
 import build_all_matrices as legacy
-import hpmatrix
-import hpmatrix.cli as package_cli
-from hpmatrix.io import load_matrix_metadata
-from hpmatrix.provenance import VERIFIED_PROVENANCE_STATUS
+import qgmatrix
+import qgmatrix.cli as package_cli
+from qgmatrix.io import load_matrix_metadata
+from qgmatrix.provenance import VERIFIED_PROVENANCE_STATUS
 
 _REQUIRED = "<required>"
 
@@ -101,7 +101,7 @@ _EXPECTED_SIGNATURES = {
 @pytest.mark.parametrize("name", _EXPECTED_SIGNATURES)
 def test_legacy_module_reexports_the_package_public_object(name):
     legacy_object = getattr(legacy, name)
-    package_object = getattr(hpmatrix, name)
+    package_object = getattr(qgmatrix, name)
 
     if name not in {"main", "run_from_config"}:
         assert legacy_object is package_object
@@ -110,7 +110,7 @@ def test_legacy_module_reexports_the_package_public_object(name):
 
 
 def test_legacy_and_package_share_the_same_config_dictionary():
-    assert legacy.CONFIG is hpmatrix.CONFIG
+    assert legacy.CONFIG is qgmatrix.CONFIG
 
 
 def test_legacy_main_honors_rebound_config_and_root_handler(monkeypatch):
@@ -135,7 +135,7 @@ def test_hmatrix_compute_signature_exposes_the_canonical_default():
         ("use_float32", _POSITIONAL, False),
         ("lambda_reg", _POSITIONAL, 0.0),
     )
-    assert _signature_contract(hpmatrix.HMatrixBuilder.compute) == expected
+    assert _signature_contract(qgmatrix.HMatrixBuilder.compute) == expected
 
 
 def test_legacy_cli_keeps_package_verified_npz_writer(monkeypatch, tmp_path):

@@ -2,9 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import hpmatrix.additive_inverse as additive_inverse
-from hpmatrix.linalg import invert_spd
-from hpmatrix.pedigree import build_a_matrix_tabular, renumber_pedigree
+import qgmatrix.additive_inverse as additive_inverse
+from qgmatrix.linalg import invert_spd
+from qgmatrix.pedigree import build_a_matrix_tabular, renumber_pedigree
 
 
 def _inbred_pedigree() -> pd.DataFrame:

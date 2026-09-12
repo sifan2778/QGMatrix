@@ -60,7 +60,7 @@ class ComponentInverseDiagnostics:
     """Provenance and available diagnostics for one inverse component.
 
     Raw arrays supplied by a caller have ``method="provided"`` and unknown
-    rank/residual fields.  Structured :class:`~hpmatrix.linalg.InverseResult`
+    rank/residual fields.  Structured :class:`~qgmatrix.linalg.InverseResult`
     inputs preserve their numerical diagnostics without recomputing an
     expensive matrix product.
     """
@@ -799,7 +799,7 @@ def build_single_step_inverse(
     kernel.  Moore-Penrose component inverses are deliberately rejected:
     substituting them into the block formula does not generally produce the
     Moore-Penrose inverse of H.  Supplied components can be raw arrays,
-    :class:`~hpmatrix.linalg.InverseResult` objects, genomic inverse results,
+    :class:`~qgmatrix.linalg.InverseResult` objects, genomic inverse results,
     or labelled high-level matrix products.
 
     No ``lambda_reg`` argument is provided on purpose.  The historical

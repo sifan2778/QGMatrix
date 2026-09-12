@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import hpmatrix.single_step_inverse as single_step_inverse
-from hpmatrix.linalg import invert_spd
-from hpmatrix.single_step import HMatrixBuilder, build_hd_matrix
+import qgmatrix.single_step_inverse as single_step_inverse
+from qgmatrix.linalg import invert_spd
+from qgmatrix.single_step import HMatrixBuilder, build_hd_matrix
 
 
 @pytest.fixture

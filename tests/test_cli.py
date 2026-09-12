@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import hpmatrix.cli as cli
-from hpmatrix.io import load_matrix_metadata, load_matrix_with_ids
+import qgmatrix.cli as cli
+from qgmatrix.io import load_matrix_metadata, load_matrix_with_ids
 
 _PARSER_CASES = (
     (
@@ -248,7 +248,10 @@ def test_build_parser_preserves_custom_help_text():
         if isinstance(action, argparse._SubParsersAction)
     )
 
-    assert parser.description == "Unified Matrix Builder (A, D_A, G, D_G, E, H, H_D)"
+    assert parser.description == (
+        "Quantitative Genetics Matrix Toolkit: build and invert "
+        "A, D_A, G, D_G, E, H, and H_D"
+    )
     assert subcommands.help == "Available commands"
     assert [(action.dest, action.help) for action in subcommands._choices_actions] == [
         ("build_A", "Construct Pedigree (A) Matrix"),
@@ -437,7 +440,7 @@ def test_build_parser_preserves_custom_help_text():
             "matrix": "Input matrix path (.csv/.npy/.npz)",
             "out": "Output matrix path (.csv/.npy/.npz)",
             "matrix_name": (
-                "Logical matrix name; inferred from HPmatrix NPZ metadata when omitted"
+                "Logical matrix name; inferred from Quantitative Genetics Matrix Toolkit NPZ metadata when omitted"
             ),
             "lambda_reg": "Non-negative diagonal regularization (default 0)",
             "fallback": "Cholesky failure policy (default raise)",
@@ -551,7 +554,7 @@ def test_main_without_subcommand_prints_help_and_returns_success(monkeypatch, ca
 
     assert cli.main() is None
     output = capsys.readouterr().out
-    assert "Unified Matrix Builder (A, D_A, G, D_G, E, H, H_D)" in output
+    assert "Quantitative Genetics Matrix Toolkit" in output
     assert "run_smart" in output
 
 

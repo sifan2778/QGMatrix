@@ -1,7 +1,7 @@
-# HPMatrix 功能、算法与性能维护审计
+# Quantitative Genetics Matrix Toolkit 功能、算法与性能维护审计
 
-> 审计日期：2026-09-09
-> 审计对象：`README.md`、拆分前 Git 基线中的两个源码文件，以及拆分后的 `hpmatrix/` 包、公开 API、CLI、I/O、流水线与兼容入口
+> 审计日期：2026-09-12
+> 审计对象：`README.md`、拆分前 Git 基线中的两个源码文件，以及拆分后的 `qgmatrix/` 包、公开 API、CLI、I/O、流水线与兼容入口
 > 当前决策：机械拆分、稠密矩阵公开 API/输出契约、A⁻¹/D_A⁻¹/G⁻¹/D_G⁻¹/H⁻¹/H_D⁻¹ 的专用稠密路径和首轮 P0 修复已完成；项目可作为研究预览版使用，尚未达到正式开源稳定版门槛
 
 ## 1. 文档目的与证据等级
@@ -36,6 +36,7 @@ README 中记录的 2026-07-09 stage3 和 2026-09-07 HET01 作业结果属于“
 - CLI 新增规范名称 `build_DG` 和通用 `invert`，pipeline 可统一输出 CSV/NPY/NPZ；旧 `build_D` 继续兼容。
 - D_G 的 CSV/BED 后端统一为显式 `bending_val`，默认均为 0；旧 CSV 的 `0.001 I` 可显式复现。
 - 所有公开逆仍返回并可保存完整 n×n 稠密矩阵，返回空间和输出至少为 O(n²)。GEMM、Cholesky、三角求解和 SVD 继续复用 NumPy/SciPy 所链接的 BLAS/LAPACK，没有重写底层数值内核。
+- 产品品牌统一为 Quantitative Genetics Matrix Toolkit；分发名使用 `quantitative-genetics-matrix-toolkit`，只有 Python 包和 CLI 使用代码名 `qgmatrix`。0.2.0 同步迁移 NPZ 格式标识和指纹域，不保留 0.1.x 命名空间或归档协议别名。
 
 这些修复已有针对专用逆边界、数值等价、API/CLI、I/O 与失败语义的本地测试；最终通过数以最终 CI 为准，不在合并前审计中预填。它们尚不能替代跨软件黄金数据与大规模基准。
 
@@ -61,14 +62,14 @@ README 中记录的 2026-07-09 stage3 和 2026-09-07 HET01 作业结果属于“
 | 配子/单倍型关系矩阵 | 无 | 无 | 明确的功能缺口 |
 | 通用交换输出 | CSV、NPY+ID sidecar、带版本元数据的 NPZ | 自定义稠密格式 | 三种格式可用；尚无 BLUPF90、HIBLUP、ASReml 等专用稀疏/三元组适配器 |
 
-当前稠密产物 kind 为 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及对应的 `*_inverse`。A、D_A、G、D_G、H、H_D 的逆有专用入口，E 的逆使用通用入口；两类入口都能保留 ID 并输出 CSV、NPY+ID sidecar 或 NPZ。CSV 和 NPY 是数值交换格式；NPZ 是自包含、可审计格式，必含 `matrix`、`ids` 和 JSON metadata 标量，metadata 必含 `format="HPmatrix"` 与 `format_version=1`。当前矩阵指纹 v2 对 ID 顺序、精确 dtype 和小端规范数值字节做 SHA-256，不再通过 float64 转换而丢失大整数差异；产物指纹再覆盖 kind 与完整 metadata。该机制用于损坏和错配检测，不是带密钥的真实性签名。该 schema 仍是 HPmatrix 自有格式，不能冒充目标育种软件的专用输入格式。
+当前稠密产物 kind 为 `A`、`D_A`、`G`、`D_G`、`E`、`H`、`H_D` 及对应的 `*_inverse`。A、D_A、G、D_G、H、H_D 的逆有专用入口，E 的逆使用通用入口；两类入口都能保留 ID 并输出 CSV、NPY+ID sidecar 或 NPZ。CSV 和 NPY 是数值交换格式；NPZ 是自包含、可审计格式，必含 `matrix`、`ids` 和 JSON metadata 标量，metadata 必含 `format="Quantitative Genetics Matrix Toolkit"` 与 `format_version=1`。当前矩阵指纹 v2 对 ID 顺序、精确 dtype 和小端规范数值字节做 SHA-256，不再通过 float64 转换而丢失大整数差异；产物指纹再覆盖 kind 与完整 metadata。该机制用于损坏和错配检测，不是带密钥的真实性签名。该 schema 仍是 Quantitative Genetics Matrix Toolkit 自有格式，不能冒充目标育种软件的专用输入格式。
 
 ### 2.1 专用稠密逆调用面
 
 Python 端直接返回可继续传给下游或 `.save()` 的 `RelationshipMatrix`：
 
 ```python
-from hpmatrix import (
+from qgmatrix import (
     build_a,
     build_a_inverse,
     build_da,
@@ -103,12 +104,12 @@ H_D_inv.save("output/HD_inverse.npz")
 CLI 端的对应入口均要求显式输出路径；single-step 的分量逆文件是可选的，未给出的分量使用严格 Cholesky：
 
 ```bash
-hpmatrix build_A_inverse --pedigree data/pedigree.txt --out output/A_inverse.npz
-hpmatrix build_DA_inverse --pedigree data/pedigree.txt --method auto --out output/DA_inverse.npz
-hpmatrix build_G_inverse --bfile data/geno --bending 0.01 --method auto --out output/G_inverse.npz
-hpmatrix build_DG_inverse --genotype data/geno --bending 0.01 --method auto --out output/DG_inverse.npz
-hpmatrix build_H_inverse --amatrix output/A.npz --gmatrix output/G.npz --ainverse output/A_inverse.npz --ginverse output/G_inverse.npz --out output/H_inverse.npz
-hpmatrix build_HD_inverse --damatrix output/DA.npz --dgmatrix output/DG.npz --dainverse output/DA_inverse.npz --dginverse output/DG_inverse.npz --out output/HD_inverse.npz
+qgmatrix build_A_inverse --pedigree data/pedigree.txt --out output/A_inverse.npz
+qgmatrix build_DA_inverse --pedigree data/pedigree.txt --method auto --out output/DA_inverse.npz
+qgmatrix build_G_inverse --bfile data/geno --bending 0.01 --method auto --out output/G_inverse.npz
+qgmatrix build_DG_inverse --genotype data/geno --bending 0.01 --method auto --out output/DG_inverse.npz
+qgmatrix build_H_inverse --amatrix output/A.npz --gmatrix output/G.npz --ainverse output/A_inverse.npz --ginverse output/G_inverse.npz --out output/H_inverse.npz
+qgmatrix build_HD_inverse --damatrix output/DA.npz --dgmatrix output/DG.npz --dainverse output/DA_inverse.npz --dginverse output/DG_inverse.npz --out output/HD_inverse.npz
 ```
 
 这些命令不会创建稀疏/因子化产物；每个 `--out` 仍写出完整 O(n²) 逆。H/H_D 的专用直接逆命令有意没有 `--lambda-reg` 或 pinv fallback。
@@ -162,7 +163,7 @@ H⁻¹/H_D⁻¹ 为避免先物化 H/H_D，只把同一阈值用于已有诊断�
 
 #### P0-1（canonical 默认已解决）：H/H_D 的隐藏正则化破坏标准 Martini 分块关系
 
-**已验证事实。** `hpmatrix/single_step.py` 的 `HMatrixBuilder.compute`（来自原 `build_all_matrices.py` 的同名实现）用 `(A22+lambda I)^{-1}` 和 `(G22+lambda I)^{-1}` 构造 H22 和投影，但随后仍从原始 A 出发并减去原始 A22。标准公式要求：
+**已验证事实。** `qgmatrix/single_step.py` 的 `HMatrixBuilder.compute`（来自原 `build_all_matrices.py` 的同名实现）用 `(A22+lambda I)^{-1}` 和 `(G22+lambda I)^{-1}` 构造 H22 和投影，但随后仍从原始 A 出发并减去原始 A22。标准公式要求：
 
 ```text
 H22 = (tau G^{-1} + (1-omega) A22^{-1})^{-1}
@@ -183,7 +184,7 @@ Delta = H22 - A22
 
 #### P0-3（新接口已解决）：`safe_inv_spd` 可对非对称输入静默返回错误结果
 
-**已验证事实。** `hpmatrix/linalg.py` 的 `safe_inv_spd`（兼容入口仍由 `matrix_inverse.py` 导出）不检查方阵、对称性和有限值。SciPy Cholesky 只使用指定三角区，因此非对称输入可能“成功”但求解的是另一个对称矩阵。本次对
+**已验证事实。** `qgmatrix/linalg.py` 的 `safe_inv_spd`（兼容入口仍由 `matrix_inverse.py` 导出）不检查方阵、对称性和有限值。SciPy Cholesky 只使用指定三角区，因此非对称输入可能“成功”但求解的是另一个对称矩阵。本次对
 `[[2, 100], [0, 2]]` 的测试返回约 `0.5 I`，而原矩阵残差 `||K K_inv-I||_F` 约为 `50`。
 
 **本轮处理。** `invert_spd` 对非空方阵、有限实数、对称性和 λ 做分块校验，默认 Cholesky 失败即报错；显式 `fallback="pinv"` 返回 method、λ、秩和真实目标残差，且秩复用伪逆分解。`safe_inv_spd` 保留旧返回类型/default/fallback 一个兼容周期，但也会先拒绝无效或非对称输入。
@@ -360,7 +361,7 @@ README 中已有历史性能数字，但 Python/R 的输入处理、ID 范围、
 
 - 已统一 ID、矩阵形状、行列标签、数值域、有限值、对称性和谱系 DAG 校验；后续稀疏/软件格式继续复用。
 - 已引入明确异常和 NPZ 产物 schema，保存矩阵方法、构建参数、来源与逆诊断；pipeline 输入失败语义已收紧，频率向量、QC mask 和结构化产物 manifest 仍待实现。
-- 将行为变化写入迁移说明，并保留 legacy compatibility 入口一个版本周期。
+- 将行为变化写入迁移说明；涉及包身份和持久化协议的硬切必须提升次版本，并提供从 CSV/NPY 或原始输入重建的迁移路径。
 
 ### 阶段 2：数学语义修复（P0 子集完成）
 
@@ -409,7 +410,7 @@ IF-REML 应在矩阵自身黄金测试通过之后使用，用于验证矩阵修
 
 ### 8.4 HIBLUP 与 BLUPF90 的角色
 
-- **HIBLUP：** 用于验证 HIBLUP 支持的 GBLUP/ssGBLUP、加性/显性及已知方差 MME 结果是否与 HPMatrix 输出一致。
+- **HIBLUP：** 用于验证 HIBLUP 支持的 GBLUP/ssGBLUP、加性/显性及已知方差 MME 结果是否与 Quantitative Genetics Matrix Toolkit 输出一致。
 - **BLUPF90：** 用于验证 pedigree renumber、A 逆、single-step 校正块及下游育种值；它尤其适合检查“完整构造 H”与“直接使用 H 逆校正”的等价性。
 - 两者都应使用集群提供的固定 Module，并在计算节点记录可执行文件、版本、精确命令、ID 转换和输出 schema。
 - 若两个软件结果不同，先排除 ID、频率、QC、尺度、正则化、模型参数化和收敛准则差异，再判断为算法错误。

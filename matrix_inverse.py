@@ -18,6 +18,8 @@ HPmatrix 求逆模块（已验证版本）
   woodbury_experiment.py — Woodbury/PCG matfree 求解器，验证未收敛（max_iter=200 打满）
 """
 
+import warnings
+
 import numpy as np
 import scipy.linalg
 
@@ -29,7 +31,8 @@ import scipy.linalg
 # 结果: 全部 7 类矩阵 K×K⁻¹≈I，Fro < 1e-10
 # ============================================================
 
-def safe_inv_spd(mat: np.ndarray, lambda_reg: float = 1e-4) -> np.ndarray:
+def safe_inv_spd(mat: np.ndarray, lambda_reg: float = 1e-4,
+                 allow_pinv: bool = False) -> np.ndarray:
     """
     SPD 矩阵 Cholesky 求逆（带可选正则化）。
 
@@ -46,18 +49,34 @@ def safe_inv_spd(mat: np.ndarray, lambda_reg: float = 1e-4) -> np.ndarray:
     inv_mat : (n, n) float64
         (mat + λI)⁻¹
     """
+    mat = np.asarray(mat)
+    if mat.ndim != 2 or mat.shape[0] != mat.shape[1]:
+        raise ValueError("mat 必须是方阵")
+    if not np.isfinite(mat).all():
+        raise ValueError("mat 包含 NaN 或 Inf")
+    if lambda_reg < 0:
+        raise ValueError("lambda_reg 必须大于或等于 0")
+
     n = int(mat.shape[0])
-    dtype = mat.dtype
+    # 求逆始终在 float64 中完成；float32 对病态关系矩阵不够稳定。
+    mat = np.asarray(mat, dtype=np.float64)
+    mat = 0.5 * (mat + mat.T)
     if lambda_reg > 0:
-        mat = mat + np.eye(n, dtype=dtype) * float(lambda_reg)
+        mat = mat + np.eye(n, dtype=np.float64) * float(lambda_reg)
     try:
         c, lower = scipy.linalg.cho_factor(mat, lower=True, check_finite=False)
         inv_mat = scipy.linalg.cho_solve(
-            (c, lower), np.eye(n, dtype=dtype), check_finite=False
+            (c, lower), np.eye(n, dtype=np.float64), check_finite=False
         )
-        return inv_mat
-    except Exception:
-        return np.linalg.pinv(mat)
+        return 0.5 * (inv_mat + inv_mat.T)
+    except scipy.linalg.LinAlgError as e:
+        if not allow_pinv:
+            raise ValueError(
+                "矩阵不是正定矩阵；请检查输入或显式增加 lambda_reg。"
+                "如确实需要 Moore-Penrose 伪逆，请设置 allow_pinv=True。"
+            ) from e
+        warnings.warn("Cholesky 失败，改用 Moore-Penrose 伪逆", RuntimeWarning)
+        return np.linalg.pinv(mat, hermitian=True)
 
 
 # ============================================================
@@ -66,7 +85,7 @@ def safe_inv_spd(mat: np.ndarray, lambda_reg: float = 1e-4) -> np.ndarray:
 # 验证: stage3_hp_self_validation.py Step 4
 # ============================================================
 
-def cg_solve(matvec, b, tol=1e-7, max_iter=1000):
+def cg_solve(matvec, b, tol=1e-7, max_iter=1000, raise_on_nonconvergence=False):
     """
     CG 迭代求解 K·x = b（无预条件）。
 
@@ -98,8 +117,8 @@ def cg_solve(matvec, b, tol=1e-7, max_iter=1000):
     for i in range(int(max_iter)):
         Ap = np.asarray(matvec(p), dtype=np.float64)
         denom = float(np.dot(p, Ap))
-        if abs(denom) < 1e-30:
-            break
+        if denom <= 0 or not np.isfinite(denom):
+            raise ValueError("CG 检测到非正定算子或数值溢出")
         alpha = rs_old / denom
         x = x + alpha * p
         r = r - alpha * Ap
@@ -116,6 +135,11 @@ def cg_solve(matvec, b, tol=1e-7, max_iter=1000):
     else:
         final_relres = float(np.sqrt(rs_old)) / b_norm
 
+    final_relres = float(np.linalg.norm(np.asarray(matvec(x)) - b)) / b_norm
+    if final_relres > float(tol) and raise_on_nonconvergence:
+        raise RuntimeError(
+            f"CG 未收敛: iterations={it_used}, relres={final_relres:.3e}, tol={tol:.3e}"
+        )
     return x, it_used, final_relres
 
 
@@ -126,7 +150,8 @@ def cg_solve(matvec, b, tol=1e-7, max_iter=1000):
 # 结果: vs Cholesky 参考解，G/D/E/D_A 的 FroDiff ≈ 1e-8
 # ============================================================
 
-def pcg_solve(matvec, b, precond, tol=1e-7, max_iter=1000):
+def pcg_solve(matvec, b, precond, tol=1e-7, max_iter=1000,
+              raise_on_nonconvergence=False):
     """
     PCG 迭代求解 K·x = b（带预条件）。
 
@@ -155,6 +180,8 @@ def pcg_solve(matvec, b, precond, tol=1e-7, max_iter=1000):
     z = np.asarray(precond(r), dtype=np.float64)
     p = z.copy()
     rz_old = float(np.dot(r, z))
+    if rz_old <= 0 or not np.isfinite(rz_old):
+        raise ValueError("预条件子必须保持正定性")
     b_norm = max(float(np.sqrt(np.dot(b, b))), 1e-15)
     it_used = 0
     final_relres = 1.0
@@ -162,8 +189,8 @@ def pcg_solve(matvec, b, precond, tol=1e-7, max_iter=1000):
     for i in range(int(max_iter)):
         Ap = np.asarray(matvec(p), dtype=np.float64)
         denom = float(np.dot(p, Ap))
-        if abs(denom) < 1e-30:
-            break
+        if denom <= 0 or not np.isfinite(denom):
+            raise ValueError("PCG 检测到非正定算子或数值溢出")
         alpha = rz_old / denom
         x = x + alpha * p
         r = r - alpha * Ap
@@ -174,12 +201,20 @@ def pcg_solve(matvec, b, precond, tol=1e-7, max_iter=1000):
             break
         z = np.asarray(precond(r), dtype=np.float64)
         rz_new = float(np.dot(r, z))
-        beta = rz_new / max(rz_old, 1e-30)
+        if rz_new <= 0 or not np.isfinite(rz_new):
+            raise ValueError("预条件子在迭代中失去正定性")
+        beta = rz_new / rz_old
         p = z + beta * p
         rz_old = rz_new
     else:
         final_relres = float(np.sqrt(np.dot(r, r))) / b_norm
 
+    # 使用真实算子重新计算一次残差，不能只相信递推残差。
+    final_relres = float(np.linalg.norm(np.asarray(matvec(x)) - b)) / b_norm
+    if final_relres > float(tol) and raise_on_nonconvergence:
+        raise RuntimeError(
+            f"PCG 未收敛: iterations={it_used}, relres={final_relres:.3e}, tol={tol:.3e}"
+        )
     return x, it_used, final_relres
 
 
@@ -209,7 +244,8 @@ def jacobi_precond_from_diag(diag: np.ndarray):
 # 统一指标
 # ============================================================
 
-def residual_metrics(K: np.ndarray, K_inv: np.ndarray) -> dict:
+def residual_metrics(K: np.ndarray, K_inv: np.ndarray,
+                     lambda_reg: float = 0.0) -> dict:
     """
     计算 K×K⁻¹≈I 的统一指标。
 
@@ -217,8 +253,11 @@ def residual_metrics(K: np.ndarray, K_inv: np.ndarray) -> dict:
     -------
     dict 包含: n, frobenius, max_error, mean_error
     """
+    K = np.asarray(K, dtype=np.float64)
+    K_inv = np.asarray(K_inv, dtype=np.float64)
     n = K.shape[0]
-    R = K @ K_inv - np.eye(n, dtype=np.float64)
+    target = K + np.eye(n, dtype=np.float64) * float(lambda_reg)
+    R = target @ K_inv - np.eye(n, dtype=np.float64)
     return {
         "n": n,
         "frobenius": float(np.linalg.norm(R, "fro")),

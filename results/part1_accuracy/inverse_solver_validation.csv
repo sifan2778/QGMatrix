@@ -1,0 +1,11 @@
+object,metric,value
+H_structured_inverse,frobenius_residual,4.78688e-9
+H_structured_inverse,max_absolute_residual,1.42246e-11
+H_structured_inverse,rms_residual,7.395e-13
+H_direct_inverse,frobenius_residual,2.754e-10
+H_structured_vs_direct,relative_frobenius_difference,3.492e-12
+G_Jacobi_PCG,mean_iterations,764.4
+G_Jacobi_PCG,max_iterations,774
+G_Jacobi_PCG,mean_true_relative_residual,9.198e-8
+G_Jacobi_PCG,max_true_relative_residual,9.522e-8
+G_Jacobi_PCG,mean_relative_solution_error,2.335e-8

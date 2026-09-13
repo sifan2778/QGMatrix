@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the software article and this repository."
+title: "HPmatrix relationship matrix construction inversion and interoperability workflow"
+type: software
+authors:
+  - family-names: Chen
+    given-names: Sifan
+repository-code: "https://github.com/sifan2778/HPmatrix"
+version: 0.1.0
+date-released: 2026-09-13

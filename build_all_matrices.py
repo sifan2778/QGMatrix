@@ -37,15 +37,17 @@ from datetime import datetime
 # 4. 结果文件将保存在 out_prefix 指定的文件夹中
 
 CONFIG = {
+    # Keep disabled in shared code. Prefer explicit CLI arguments.
     'enabled': False,
-    'pedigree_file': os.path.expanduser('~/HET01/AGHmatrix实验/AGHmatrix-master/HPmatrix/simulation_data/sim_pedigree.txt'),
-    'plink_prefix': os.path.expanduser('~/HET01/AGHmatrix实验/AGHmatrix-master/HPmatrix/simulation_data/sim_genotype'),
-    'out_prefix': os.path.expanduser('~/HET01/AGHmatrix实验/AGHmatrix-master/HPmatrix/output_results/matrix'),
+    'pedigree_file': None,
+    'plink_prefix': None,
+    'out_prefix': 'output/matrix',
     'tau': 1.0,
     'omega': 1.0,
-    'bending': 0.05,
-    'run_smart': False,
-    'build_DE': True
+    'bending': 0.01,
+    'use_float32': False,
+    'build_DE': True,  # legacy name: enables D_G, E, and H_D; it does not build DE
+    'lambda_reg': 1e-4,
 }
 
 # 尝试导入 pysnptools，用于处理 PLINK 文件
@@ -71,13 +73,29 @@ def load_pedigree(ped_file):
     """
     log(f"读取系谱文件: {ped_file}")
     try:
-        # 尝试读取，支持空格或逗号分隔
-        df = pd.read_csv(ped_file, sep=r'\s+', header=None, dtype=str)
+        # 始终先按无表头读取，再显式识别常见表头。这样既支持原始三列系谱，
+        # 也不会把 ``ID Sire Dam`` / ``index sir dam`` 当成一个虚假个体。
+        df = pd.read_csv(ped_file, sep=r'\s+', header=None, dtype=str,
+                         comment='#')
         if len(df.columns) < 3:
-             df = pd.read_csv(ped_file, sep=',', header=None, dtype=str)
+            df = pd.read_csv(ped_file, sep=',', header=None, dtype=str,
+                             comment='#')
     except Exception as e:
-        log(f"无法读取系谱文件，请检查格式。错误详情: {e}")
-        sys.exit(1)
+        raise ValueError(f"无法读取系谱文件 {ped_file}: {e}") from e
+
+    if len(df.columns) < 3 or df.empty:
+        raise ValueError(f"系谱文件必须至少包含三列且不能为空: {ped_file}")
+
+    header_aliases = (
+        {'id', 'index', 'animal', 'animal_id', 'individual', 'individual_id'},
+        {'sire', 'sir', 'father', 'father_id'},
+        {'dam', 'mother', 'mother_id'},
+    )
+    first = [str(df.iat[0, i]).strip().lower() for i in range(3)]
+    if all(first[i] in header_aliases[i] for i in range(3)):
+        df = df.iloc[1:].reset_index(drop=True)
+        if df.empty:
+            raise ValueError(f"系谱文件只有表头，没有数据: {ped_file}")
         
     # 取前三列并重命名
     ped = df.iloc[:, 0:3].copy()
@@ -89,6 +107,13 @@ def load_pedigree(ped_file):
     for col in ['ID', 'Sire', 'Dam']:
         ped[col] = ped[col].astype(str).str.strip()
         ped.loc[ped[col].isin(missing_values), col] = '0'
+
+    if (ped['ID'] == '0').any():
+        raise ValueError("系谱 ID 列不能包含缺失值或 0")
+    duplicated = ped.loc[ped['ID'].duplicated(), 'ID'].unique().tolist()
+    if duplicated:
+        preview = ', '.join(duplicated[:5])
+        raise ValueError(f"系谱包含重复 ID（示例: {preview}）")
         
     return ped
 
@@ -545,23 +570,41 @@ class HMatrixBuilder:
     H 矩阵构建器 (Martini 策略)
     """
     def __init__(self, A, ids_A, G, ids_G):
-        self.A = A
-        self.ids_A = ids_A
-        self.G = G
-        self.ids_G = ids_G
+        self.A = np.asarray(A)
+        self.ids_A = [str(v) for v in ids_A]
+        self.G = np.asarray(G)
+        self.ids_G = [str(v) for v in ids_G]
+
+        if self.A.ndim != 2 or self.A.shape[0] != self.A.shape[1]:
+            raise ValueError("A 必须是方阵")
+        if self.G.ndim != 2 or self.G.shape[0] != self.G.shape[1]:
+            raise ValueError("G 必须是方阵")
+        if self.A.shape[0] != len(self.ids_A):
+            raise ValueError("A 的维度与 ids_A 数量不一致")
+        if self.G.shape[0] != len(self.ids_G):
+            raise ValueError("G 的维度与 ids_G 数量不一致")
+        if len(set(self.ids_A)) != len(self.ids_A):
+            raise ValueError("ids_A 中存在重复 ID")
+        if len(set(self.ids_G)) != len(self.ids_G):
+            raise ValueError("ids_G 中存在重复 ID")
         
     def compute(self, tau=1.0, omega=1.0, use_float32=False, lambda_reg=1e-4):
-        log(f"开始构建 H 矩阵 (Martini 逻辑, tau={tau}, omega={omega}, lambda_reg={lambda_reg})...")
+        """构建 H 矩阵。
+
+        ``lambda_reg`` 只作用于 G22。A22 必须保持为原始 A 的子块，
+        否则条件投影与 H 逆公式使用了不同的基准矩阵，数学恒等式不再成立。
+        """
+        if lambda_reg < 0:
+            raise ValueError("lambda_reg 必须大于或等于 0")
+        if tau <= 0:
+            raise ValueError("tau 必须大于 0")
+        log(f"开始构建 H 矩阵 (Martini 逻辑, tau={tau}, omega={omega}, G lambda_reg={lambda_reg})...")
 
         # 0. 可选的内存优化：降低精度
-        if use_float32:
-            log("正在将 A 和 G 矩阵转换为 float32 精度以节省内存...")
-            self.A = self.A.astype(np.float32, copy=False)
-            self.G = self.G.astype(np.float32, copy=False)
-            import gc
-            gc.collect()
-        else:
-            log("保持 float64 精度进行高精度计算...")
+        out_dtype = np.float32 if use_float32 else np.float64
+        A = self.A.astype(out_dtype, copy=False)
+        G = self.G.astype(out_dtype, copy=False)
+        log(f"输出精度: {np.dtype(out_dtype).name}；子块求逆使用 float64")
 
         # 1. ID 对齐
         # 找出有基因型的个体 (Common IDs)
@@ -572,15 +615,16 @@ class HMatrixBuilder:
             raise ValueError("错误: A 矩阵和 G 矩阵之间没有共同的个体 ID！")
             
         # 建立索引映射
-        id_map_A = {id_val: i for i, id_val in enumerate(self.ids_A)}
-        id_map_G = {id_val: i for i, id_val in enumerate(self.ids_G)}
+        id_map_A = {str(id_val): i for i, id_val in enumerate(self.ids_A)}
+        id_map_G = {str(id_val): i for i, id_val in enumerate(self.ids_G)}
         
         # 获取这些个体在 A 和 G 中的索引
         idx_G_in_A = [id_map_A[id_val] for id_val in common_ids]
         idx_G_in_G = [id_map_G[id_val] for id_val in common_ids]
         
         # 找出无基因型的个体 (A-only)
-        idx_A_only = [i for i in range(len(self.ids_A)) if i not in idx_G_in_A]
+        genotyped_positions = set(idx_G_in_A)
+        idx_A_only = [i for i in range(len(self.ids_A)) if i not in genotyped_positions]
         
         log(f"系谱总个体数: {len(self.ids_A)}")
         log(f"有基因型个体数: {len(common_ids)}")
@@ -588,48 +632,45 @@ class HMatrixBuilder:
         
         # 2. 提取子矩阵
         # A22: 有基因型 x 有基因型
-        A22 = self.A[np.ix_(idx_G_in_A, idx_G_in_A)]
+        A22 = np.asarray(A[np.ix_(idx_G_in_A, idx_G_in_A)], dtype=np.float64)
         
         # G22: 对应的基因组关系矩阵
-        G22 = self.G[np.ix_(idx_G_in_G, idx_G_in_G)]
+        G22 = np.asarray(G[np.ix_(idx_G_in_G, idx_G_in_G)], dtype=np.float64)
         
         # A12: 无基因型 x 有基因型 (用于投影信息)
-        A12 = self.A[np.ix_(idx_A_only, idx_G_in_A)]
+        A12 = np.asarray(A[np.ix_(idx_A_only, idx_G_in_A)], dtype=np.float64)
         
-        # 3. 矩阵求逆（带正则化，解决 G 条件数 6.3e15 的问题）
+        # 3. 矩阵求逆。仅对 G22 加 ridge；A22 保持原始定义。
         n22 = int(A22.shape[0])
-        if lambda_reg > 0:
-            A22_reg = A22 + np.eye(n22, dtype=np.float64) * float(lambda_reg)
-            G22_reg = G22 + np.eye(n22, dtype=np.float64) * float(lambda_reg)
-        else:
-            A22_reg = A22
-            G22_reg = G22
+        G22_reg = G22 + np.eye(n22, dtype=np.float64) * float(lambda_reg)
 
         log("正在对 A22 求逆...")
         try:
-            c, lower = scipy.linalg.cho_factor(A22_reg, lower=True, check_finite=False)
+            c, lower = scipy.linalg.cho_factor(A22, lower=True, check_finite=False)
             A22_inv = scipy.linalg.cho_solve((c, lower), np.eye(n22, dtype=np.float64), check_finite=False)
-        except Exception:
-            log("警告: A22 奇异，使用伪逆 (pinv)...")
-            A22_inv = np.linalg.pinv(A22_reg)
+        except scipy.linalg.LinAlgError as e:
+            raise ValueError("A22 不是正定矩阵；请检查系谱、ID 顺序和重复记录") from e
 
         log("正在对 G22 求逆...")
         try:
             c, lower = scipy.linalg.cho_factor(G22_reg, lower=True, check_finite=False)
             G22_inv = scipy.linalg.cho_solve((c, lower), np.eye(n22, dtype=np.float64), check_finite=False)
-        except Exception:
-            log("警告: G22 奇异，使用伪逆 (pinv)...")
-            G22_inv = np.linalg.pinv(G22_reg)
+        except scipy.linalg.LinAlgError as e:
+            raise ValueError("正则化后的 G22 仍不是正定矩阵；请提高 lambda_reg 或检查基因型数据") from e
             
         # 4. 计算 H22 (目标块)
         # H22 = inv(tau * G^-1 + (1-omega) * A22^-1)
         S = tau * G22_inv + (1.0 - omega) * A22_inv
         
         log("正在计算混合逆矩阵 H22...")
+        S = 0.5 * (S + S.T)
         try:
-            H22 = np.linalg.inv(S)
-        except np.linalg.LinAlgError:
-            H22 = np.linalg.pinv(S)
+            c, lower = scipy.linalg.cho_factor(S, lower=True, check_finite=False)
+            H22 = scipy.linalg.cho_solve(
+                (c, lower), np.eye(n22, dtype=np.float64), check_finite=False
+            )
+        except scipy.linalg.LinAlgError as e:
+            raise ValueError("混合精度矩阵不是正定矩阵；请检查 tau/omega 参数") from e
             
         # 5. 计算差异 Delta = H22 - A22
         Delta = H22 - A22
@@ -660,7 +701,7 @@ class HMatrixBuilder:
         gc.collect()
         
         # 开始组装
-        H = self.A.copy()
+        H = A.copy()
         
         # 优化：使用 numpy 高级索引直接赋值，避免 meshgrid 生成巨大临时矩阵
         # H[idx_G_in_A, idx_G_in_A] += Delta # 这种写法在 numpy 中可能只会选取对角线
@@ -693,7 +734,9 @@ class HMatrixBuilder:
             del H11_corr
             gc.collect()
             
-        return H, self.ids_A
+        # 消除矩阵乘法带来的最后一位非对称，保证下游 Cholesky 可重复。
+        H = 0.5 * (H + H.T)
+        return H.astype(out_dtype, copy=False), self.ids_A.copy()
 
 
 def build_hd_matrix(D_A, ids_DA, D_G, ids_DG, tau=1.0, omega=1.0, use_float32=False, lambda_reg=1e-4):
@@ -880,6 +923,7 @@ def main():
     parser_h.add_argument("--tau", type=float, default=1.0, help="Tau scaling factor (default 1.0)")
     parser_h.add_argument("--omega", type=float, default=1.0, help="Omega weight (default 1.0)")
     parser_h.add_argument("--use_float32", action='store_true', help="Use float32 to save memory")
+    parser_h.add_argument("--lambda-reg", type=float, default=1e-4, help="Non-negative ridge applied to G22 (default 1e-4)")
 
     # Command: build_D
     parser_d = subparsers.add_parser("build_D", help="Construct Dominance (D) Matrix")
@@ -894,6 +938,7 @@ def main():
     parser_hd.add_argument("--tau", type=float, default=1.0, help="Tau scaling factor (default 1.0)")
     parser_hd.add_argument("--omega", type=float, default=1.0, help="Omega weight (default 1.0)")
     parser_hd.add_argument("--use_float32", action='store_true', help="Use float32 to save memory")
+    parser_hd.add_argument("--lambda-reg", type=float, default=1e-4, help="Non-negative ridge applied to D_G block (default 1e-4)")
     
     # Command: build_E
     parser_e = subparsers.add_parser("build_E", help="Construct Epistasis (E) Matrix")
@@ -908,6 +953,7 @@ def main():
     parser_smart.add_argument("--omega", type=float, default=1.0, help="Omega weight for H (default 1.0)")
     parser_smart.add_argument("--bending", type=float, default=0.01, help="Bending value for G (default 0.01)")
     parser_smart.add_argument("--use_float32", action='store_true', help="Use float32 to save memory")
+    parser_smart.add_argument("--lambda-reg", type=float, default=1e-4, help="Non-negative ridge for H/H_D genomic blocks (default 1e-4)")
 
     # Command: run_all
     parser_all = subparsers.add_parser("run_all", help="Build A, D_A, G, D_G, E, H and H_D in one run")
@@ -918,6 +964,7 @@ def main():
     parser_all.add_argument("--omega", type=float, default=1.0, help="Omega weight for H/H_D (default 1.0)")
     parser_all.add_argument("--bending", type=float, default=0.01, help="Bending value for G (default 0.01)")
     parser_all.add_argument("--use_float32", action='store_true', help="Use float32 to save memory")
+    parser_all.add_argument("--lambda-reg", type=float, default=1e-4, help="Non-negative ridge for H/H_D genomic blocks (default 1e-4)")
 
     args = parser.parse_args()
     
@@ -961,7 +1008,7 @@ def main():
             ids_G = df_G.index.astype(str).tolist()
         
         builder = HMatrixBuilder(A, ids_A, G, ids_G)
-        H, ids_H = builder.compute(tau=args.tau, omega=args.omega, use_float32=args.use_float32, lambda_reg=1e-4)
+        H, ids_H = builder.compute(tau=args.tau, omega=args.omega, use_float32=args.use_float32, lambda_reg=args.lambda_reg)
         save_matrix(H, ids_H, args.out)
 
     elif args.command == "build_D":
@@ -973,7 +1020,7 @@ def main():
         D_A, ids_DA = load_matrix_with_ids(args.damatrix, matrix_name="D_A matrix")
         D_G, ids_DG = load_matrix_with_ids(args.dgmatrix, matrix_name="D_G matrix")
         H_D, ids_HD = build_hd_matrix(
-            D_A, ids_DA, D_G, ids_DG, tau=args.tau, omega=args.omega, use_float32=args.use_float32, lambda_reg=1e-4
+            D_A, ids_DA, D_G, ids_DG, tau=args.tau, omega=args.omega, use_float32=args.use_float32, lambda_reg=args.lambda_reg
         )
         save_matrix(H_D, ids_HD, args.out)
 
@@ -1003,7 +1050,7 @@ def main():
             bending=args.bending,
             use_float32=args.use_float32,
             build_de=True,
-            lambda_reg=1e-4,
+            lambda_reg=args.lambda_reg,
         )
 
     elif args.command == "run_smart":
@@ -1045,7 +1092,7 @@ def main():
             bending=args.bending,
             use_float32=args.use_float32,
             build_de=True,
-            lambda_reg=1e-4,
+            lambda_reg=args.lambda_reg,
         )
 
     else:

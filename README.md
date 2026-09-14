@@ -68,7 +68,7 @@ Python users can import the public functions directly from `build_all_matrices.p
 
 Accuracy used the public Cleveland et al. pig dataset: 6,473 pedigree individuals, 3,534 genotyped individuals, and 52,843 SNPs. After explicit ID alignment, the seven matrix correlations with AGHmatrix ranged from 0.9999647 to 1.0000000. The structured H inverse had a Frobenius identity residual of 4.79e-9 and differed from the direct dense inverse by 3.49e-12 in relative Frobenius norm. Jacobi-PCG achieved a mean true relative residual of 9.20e-8.
 
-The unified end-to-end benchmark used ten simulated designs, three independent runs per combination, randomized case order, and process-level GNU `/usr/bin/time -v` measurements. Median comparisons under the tested native workflows showed:
+The simulated PLINK inputs can be regenerated with the fixed-seed workflow in `benchmarks/simulation/`. The unified end-to-end benchmark used ten simulated designs, three independent runs per combination, randomized case order, and process-level GNU `/usr/bin/time -v` measurements. Median comparisons under the tested native workflows showed:
 
 - G was 1.40–2.71 times faster and used 2.39–33.83 times less peak RSS in HPmatrix.
 - D_G was 1.23–1.93 times faster and used 2.05–30.34 times less peak RSS in HPmatrix.
@@ -90,7 +90,8 @@ build_all_matrices.py           validated seven-matrix builder and CLI
 matrix_inverse.py               direct inverse, CG/PCG, and residual checks
 examples/                       deterministic pedigree example
 tests/                          core regression tests
-benchmarks/rss/                 unified process-level benchmark scripts
+benchmarks/simulation/          deterministic simer input generator
+benchmarks/rss/                 unified process-level benchmark and plotting scripts
 results/                        compact manuscript tables and figures
 docs/REPRODUCIBILITY.md         data, definitions, and reproduction boundary
 environment-hpc4.txt            tested software versions

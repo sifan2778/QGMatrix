@@ -5,6 +5,7 @@
 - Repeats every software/design/matrix combination three times with randomized case order.
 - Publishes all 240 process-level measurements and median, standard-deviation, and min–max summaries.
 - Replaces Part 3 figures and performance ranges with the repeated-run results.
+- Adds the fixed-seed simer data generator and a script that rebuilds both Part 3 figures from the summary table.
 - Records one-CPU, 64-GiB HET01 resource settings and the native-input comparison boundary.
 
 ## 0.1.0 paper reproducibility snapshot 2026-09-13

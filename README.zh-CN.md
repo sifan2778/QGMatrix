@@ -8,7 +8,8 @@ HPmatrix 将遗传评估所需的关系矩阵构建、个体 ID 对齐、求逆�
 - `matrix_inverse.py`：直接求逆、CG/PCG 和真实残差检查。
 - `examples/`：不依赖外部数据的四个体系谱示例。
 - `tests/`：确定性回归测试，覆盖系谱表头、重复 ID、H 结构化逆和 PCG 收敛状态。
-- `benchmarks/rss/`：论文 Part 3 的统一进程级时间与峰值 RSS 测试。
+- `benchmarks/simulation/`：使用固定随机种子和固定顺序重建 Part 3 模拟数据。
+- `benchmarks/rss/`：论文 Part 3 的统一进程级时间、峰值 RSS 测试与作图脚本。
 - `results/`：可直接核对的论文小型结果表和性能图。
 - `docs/REPRODUCIBILITY.md`：真实数据来源、参数和各实验边界。
 
@@ -58,4 +59,4 @@ BLUPF90+ 的 t1 分析中，A、G、H 的 EBV Pearson 相关分别为 1.000000�
 - Part 4 当前只报告 t1。
 - 正式公开前还需要由作者和团队确定开源许可证。
 
-师兄交接建议按以下顺序演示：运行 `examples/quickstart.py`，查看矩阵与 ID 文件，说明 H 的 ID 对齐和正则化参数，打开 `results/` 核对论文表格，再阅读 `benchmarks/rss/README.md` 了解完整性能复现入口。
+师兄交接建议按以下顺序演示：运行 `examples/quickstart.py`，查看矩阵与 ID 文件，说明 H 的 ID 对齐和正则化参数，打开 `results/` 核对论文表格，再依次阅读 `benchmarks/simulation/README.md` 和 `benchmarks/rss/README.md` 了解完整性能复现入口。

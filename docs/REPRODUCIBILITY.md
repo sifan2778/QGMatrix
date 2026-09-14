@@ -24,6 +24,8 @@ The reported H test used tau=1, omega=1, and a 1e-4 ridge on G22. The structured
 
 ## Unified Part 3 benchmark
 
+The simulated PLINK inputs are regenerated with `benchmarks/simulation/generate_benchmark_data.R`. The script requires simer 1.0.0 and uses a single deterministic random-number stream seeded at 2026; its fixed ten-dataset generation order is recorded in the generated manifest. The large PLINK files are not stored in Git.
+
 The ten designs are:
 
 - 20,000 SNPs with 1,000, 3,000, 5,000, 8,000, or 10,000 individuals.
@@ -46,4 +48,4 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 python examples/quickstart.py
 ```
 
-For the full RSS workflow, follow `benchmarks/rss/README.md`. Keep raw data and generated matrices outside Git and record their checksums and locations in the run manifest.
+For the full RSS workflow, first generate the simulated inputs as described in `benchmarks/simulation/README.md`, then follow `benchmarks/rss/README.md`. Regenerate the two performance figures with `benchmarks/rss/plot_repeated_results.py`. Keep raw data and generated matrices outside Git and retain the generated manifests with them.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 repeated Part 3 benchmark 2026-09-14
+
+- Repeats every software/design/matrix combination three times with randomized case order.
+- Publishes all 240 process-level measurements and median, standard-deviation, and min–max summaries.
+- Replaces Part 3 figures and performance ranges with the repeated-run results.
+- Records one-CPU, 64-GiB HET01 resource settings and the native-input comparison boundary.
+
 ## 0.1.0 paper reproducibility snapshot 2026-09-13
 
 - Includes the validated builders for A, G, D_A, D_G, E, H, and H_D.

@@ -68,12 +68,12 @@ Python users can import the public functions directly from `build_all_matrices.p
 
 Accuracy used the public Cleveland et al. pig dataset: 6,473 pedigree individuals, 3,534 genotyped individuals, and 52,843 SNPs. After explicit ID alignment, the seven matrix correlations with AGHmatrix ranged from 0.9999647 to 1.0000000. The structured H inverse had a Frobenius identity residual of 4.79e-9 and differed from the direct dense inverse by 3.49e-12 in relative Frobenius norm. Jacobi-PCG achieved a mean true relative residual of 9.20e-8.
 
-The unified end-to-end benchmark used ten simulated datasets and process-level GNU `/usr/bin/time -v` measurements. Under the tested native workflows:
+The unified end-to-end benchmark used ten simulated designs, three independent runs per combination, randomized case order, and process-level GNU `/usr/bin/time -v` measurements. Median comparisons under the tested native workflows showed:
 
-- G was 1.37–2.80 times faster and used 2.39–33.79 times less peak RSS in HPmatrix.
-- D_G was 1.19–1.98 times faster and used 2.05–30.34 times less peak RSS in HPmatrix.
-- A was 1.52–2.32 times faster in AGHmatrix; its memory direction varied with scale.
-- H was 1.77–2.80 times faster in AGHmatrix; peak RSS was similar, with AGHmatrix/HPmatrix ratios of 0.88–1.14.
+- G was 1.40–2.71 times faster and used 2.39–33.83 times less peak RSS in HPmatrix.
+- D_G was 1.23–1.93 times faster and used 2.05–30.34 times less peak RSS in HPmatrix.
+- A was 1.66–2.63 times faster in AGHmatrix; its memory direction varied with scale.
+- H was 1.88–2.80 times faster in AGHmatrix; peak RSS was similar, with AGHmatrix/HPmatrix ratios of 0.88–1.14.
 
 ![Individual scaling](results/part3_performance/figure1_individual_scaling.png)
 
@@ -102,7 +102,7 @@ environment-hpc4.txt            tested software versions
 - D_A uses the currently validated non-inbred parameterization and should not be generalized to arbitrary inbred populations without further work.
 - H and H_D require explicit, unique IDs; only individuals present in both component matrices enter the genotyped block.
 - A ridge changes the matrix definition. Record `bending`, `lambda_reg`, tau, and omega with every result.
-- The full Part 3 benchmark is a single recorded run per design; repeated-run uncertainty is not yet reported.
+- Part 3 uses three runs per combination on one HET01 node; cross-node replication and common in-memory kernel comparisons remain future work.
 - Only phenotype t1 is included in the current BLUPF90+ comparison.
 
 ## Data, citation, and licensing

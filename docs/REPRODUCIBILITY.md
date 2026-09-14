@@ -29,7 +29,7 @@ The ten designs are:
 - 20,000 SNPs with 1,000, 3,000, 5,000, 8,000, or 10,000 individuals.
 - 5,000 individuals with 5,000, 10,000, 20,000, 50,000, or 100,000 SNPs.
 
-Each software and matrix combination runs in a separate process. GNU `/usr/bin/time -v` records wall-clock time and maximum RSS. Numerical-library thread variables are set to one, array concurrency is one, and all cases use the same HET01 data location. The published run used Python 3.12.12, NumPy 2.3.5, pandas 2.3.3, SciPy 1.16.3, R 4.5.3, and AGHmatrix 3.0.1.
+Each software/design/matrix combination runs in a separate process three times, giving 240 measurements. The eight software × matrix cases within each design and repeat are shuffled with a recorded deterministic seed. GNU `/usr/bin/time -v` records wall-clock time and maximum RSS. Each Slurm task requests one CPU and 64 GiB; numerical-library thread variables and array concurrency are both set to one. Primary estimates are medians, accompanied by minimum–maximum ranges, means, and standard deviations. The published run used Python 3.12.12, NumPy 2.3.5, pandas 2.3.3, SciPy 1.16.3, R 4.5.3, and AGHmatrix 3.0.1.
 
 This is an end-to-end native-workflow comparison. HPmatrix reads PLINK BED blocks for G and D_G; the AGHmatrix workflow loads a prepared genotype CSV. H uses numerically identical A and G values, serialized as NPY for HPmatrix and CSV for R. Input parsing and serialization are therefore part of the measured result. The results support workflow-level scalability claims and do not isolate a common in-memory matrix kernel.
 

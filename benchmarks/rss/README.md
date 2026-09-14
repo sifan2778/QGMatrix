@@ -1,6 +1,6 @@
-# Unified process-level RSS benchmark
+# Repeated process-level RSS benchmark
 
-This folder contains the scripts used for the manuscript Part 3 comparison. The benchmark measures each software and matrix combination in a separate process with GNU `/usr/bin/time -v`. It covers A, G, D_G, and H over ten simulated designs.
+This folder contains the scripts used for the manuscript Part 3 comparison. Each HPmatrix/AGHmatrix × A/G/D_G/H × simulated-design combination runs in a separate process three times. The eight cases within each design and repeat are shuffled using a recorded deterministic seed. GNU `/usr/bin/time -v` records wall-clock time and maximum resident set size.
 
 ## Required external data layout
 
@@ -15,20 +15,22 @@ From the repository root on HOM03:
 ```bash
 export HP_BENCH_DATA="$HOME/HET01/path/to/benchmark_data"
 export HP_AGH_INPUTS="$HOME/HET01/path/to/aghmatrix_csv_inputs"
-export HP_BENCH_RESULTS="$HOME/HET01/path/to/results"
-sbatch benchmarks/rss/run_rss_array.sbatch
+export HP_BENCH_RESULTS="$HOME/HET01/path/to/repeated_results"
+sbatch benchmarks/rss/run_rss_repeated.sbatch
 ```
 
-For a single pilot corresponding to the 5,000-individual, 20,000-SNP design:
+The Slurm array contains 30 tasks: ten designs × three repeats. Array concurrency is one. For a one-task pilot:
 
 ```bash
-sbatch --array=7 benchmarks/rss/run_rss_array.sbatch
+sbatch --array=0 benchmarks/rss/run_rss_repeated.sbatch
 ```
 
-After all ten tasks finish, load the Python module in a small Slurm allocation and combine the task summaries:
+After the array finishes, combine the 240 process measurements:
 
 ```bash
-srun --partition=het01 --cpus-per-task=1 --mem=2G --time=00:10:00   bash -lc 'source /opt/Modules/current/init/bash; module purge; module load ifblup;   python benchmarks/rss/combine_rss_array.py "$HP_BENCH_RESULTS/full_<array_job_id>"'
+srun --partition=het01 --cpus-per-task=1 --mem=2G --time=00:10:00   bash -lc 'source /opt/Modules/current/init/bash; module purge; module load ifblup;   python benchmarks/rss/combine_rss_repeated.py "$HP_BENCH_RESULTS/full_<array_job_id>"'
 ```
 
-The submitted script writes a manifest, environment versions, stdout/stderr, GNU time records, and `rss_summary.tsv` for each task. `time_speedup_agh_over_hp > 1` means HPmatrix is faster. `rss_ratio_agh_over_hp > 1` means HPmatrix uses less peak resident memory.
+The worker writes a manifest, environment versions, randomized case order, stdout/stderr, GNU time records, and `rss_summary.tsv` for each task. The combiner produces the long table, per-software summary statistics, paired median ratios, and a Markdown report. A time or RSS ratio above one means HPmatrix is faster or uses less peak resident memory, respectively.
+
+The published run used one CPU and 64 GiB per task on HET01, with OpenBLAS, OMP, MKL, and BLIS threads fixed to one. Python was 3.12.12 with NumPy 2.3.5, pandas 2.3.3, and SciPy 1.16.3; R was 4.5.3 with AGHmatrix 3.0.1.

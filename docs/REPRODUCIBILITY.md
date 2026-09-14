@@ -26,6 +26,8 @@ The reported H test used tau=1, omega=1, and a 1e-4 ridge on G22. The structured
 
 The simulated PLINK inputs are regenerated with `benchmarks/simulation/generate_benchmark_data.R`. The script requires simer 1.0.0 and uses a single deterministic random-number stream seeded at 2026; its fixed ten-dataset generation order is recorded in the generated manifest. The large PLINK files are not stored in Git.
 
+The simulator uses one generation, so all pedigree entries are founders, and every simulated individual is genotyped. This makes A an identity-like control and removes the ungenotyped block from H. A/H timings should be interpreted as simple workflow controls; they do not establish performance for deep pedigrees or partially genotyped populations. G and D_G provide the principal scaling comparison.
+
 The ten designs are:
 
 - 20,000 SNPs with 1,000, 3,000, 5,000, 8,000, or 10,000 individuals.

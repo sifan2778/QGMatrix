@@ -79,7 +79,7 @@ The simulated PLINK inputs can be regenerated with the fixed-seed workflow in `b
 
 ![Marker scaling](results/part3_performance/figure2_marker_scaling.png)
 
-HPmatrix reads PLINK BED blocks for G and D_G, whereas the AGHmatrix benchmark loads a prepared genotype CSV. These results compare complete user workflows, including input loading; they do not isolate a common in-memory kernel.
+The simulated pedigrees contain one founder generation and all simulated individuals are genotyped. A/H timings are therefore simple workflow controls rather than evidence for multigeneration or partially genotyped populations. HPmatrix reads PLINK BED blocks for G and D_G, whereas the AGHmatrix benchmark loads a prepared genotype CSV. These results compare complete user workflows, including input loading; they do not isolate a common in-memory kernel.
 
 For the downstream t1 analysis, EBV Pearson correlations after passing matrices to the same BLUPF90+ model were 1.000000 for A, 0.999938 for G, and 0.999930 for H. This demonstrates interoperability and numerical agreement, not external prediction accuracy.
 

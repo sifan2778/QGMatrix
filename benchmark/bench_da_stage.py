@@ -48,13 +48,19 @@ def main() -> int:
     elapsed = time.perf_counter() - start
     pedigree_path.unlink(missing_ok=True)
 
+    try:
+        thp_state = (
+            Path("/sys/kernel/mm/transparent_hugepage/enabled").read_text().strip()
+        )
+    except OSError:
+        thp_state = "unavailable"
     record = {
         "mode": args.mode,
         "n": args.size,
         "seconds": elapsed,
         "method": result.metadata.get("selected_inverse_method"),
         "native_available": _accel.NATIVE_AVAILABLE,
-        "thp": Path("/sys/kernel/mm/transparent_hugepage/enabled").read_text().strip(),
+        "thp": thp_state,
     }
     print(json.dumps(record))
     if args.output:

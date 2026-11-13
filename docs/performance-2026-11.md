@@ -102,5 +102,5 @@ python benchmark/bench_kernels.py --pedigree-sizes 10000 30000 \
 for T in 1 4 8 16 32 64; do OPENBLAS_NUM_THREADS=$T python3 thread_sweep.py; done
 ```
 
-集群侧：代码与 sbatch 位于 `~/HET01/HPmatrix_perf/`（跨节点可见叶目录），
-结果 JSON 与 Slurm 日志同目录；鲲鹏侧位于 `~/HPmatrix_perf/`。
+集群侧：代码与 sbatch 位于 `~/HET01/qgmatrix-perf/`（跨节点可见叶目录），
+结果 JSON 与 Slurm 日志同目录；鲲鹏侧位于 `~/qgmatrix-perf/`。

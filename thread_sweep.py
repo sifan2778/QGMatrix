@@ -3,6 +3,7 @@
 
 Run as: OPENBLAS_NUM_THREADS=T python3 thread_sweep.py
 """
+
 import os
 import time
 
@@ -20,12 +21,11 @@ def main():
     dsyrk(alpha=1.0, a=Z.T, trans=1, beta=1.0, c=acc, lower=0, overwrite_c=1)
     elapsed = time.perf_counter() - start
     gflops = n * n * m / elapsed / 1e9
-    # Cholesky factorization probe (LAPACK dpotrf path)
-    matrix = np.linalg.cholesky(acc + n * np.eye(n))
-    cholesky_seconds = 0.0  # measured inline below for clarity
+    # Cholesky factorization probe (LAPACK dpotrf path); the first call also
+    # warms the allocation so the timed call is representative.
+    np.linalg.cholesky(acc + n * np.eye(n))
     start = time.perf_counter()
-    for _ in range(1):
-        np.linalg.cholesky(acc + n * np.eye(n))
+    np.linalg.cholesky(acc + n * np.eye(n))
     cholesky_seconds = time.perf_counter() - start
     print(
         f"threads={threads:>3}  dsyrk={elapsed:7.3f}s ({gflops:7.1f} GFLOP/s)"

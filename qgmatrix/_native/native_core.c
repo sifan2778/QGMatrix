@@ -445,8 +445,11 @@ compressed_residuals_kernel(
             double dot = 0.0;
             for (int t = 0; t < class_count; t++)
                 dot += mean_row[t] * class_mean_inverse[(size_t)t * k + column];
+            /* (class_mean + reg*I) @ class_mean_inverse - I
+             * = reg * class_mean_inverse (on the off-diagonal) and
+             * reg * class_mean_inverse[row][row] on the diagonal. */
+            dot += regularization * class_mean_inverse[(size_t)row * k + column];
             if (row == column) {
-                dot += regularization;
                 dot -= 1.0;
                 diagonal_residuals[row] = dot;
             }

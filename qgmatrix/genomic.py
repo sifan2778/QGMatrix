@@ -440,23 +440,22 @@ _CSV_MISSING_MARKER_TOKENS = {
 }
 
 
-def _build_d_matrix_from_csv(
-    bed_file: str, bending_val: float
-) -> tuple[np.ndarray, list[str], str]:
-    log("检测到 CSV 格式基因型，切换到 CSV 读取模式...")
-    # Keep the whole file as literal text: pandas 3 applies NA inference
-    # before per-column converters, which used to turn text IDs such as
-    # ``NA`` and ``null`` into missing values.  Reading with
-    # ``keep_default_na=False`` keeps parsing identical across pandas
-    # versions; marker columns are converted numerically below.
-    frame = pd.read_csv(bed_file, dtype={0: str}, keep_default_na=False)
+def read_genotype_csv(source: str) -> tuple[list[str], np.ndarray]:
+    """Read one genotype CSV as (ids, dosage matrix) identically on pandas 2/3.
+
+    pandas 3 applies NA inference before per-column converters, which used to
+    turn text IDs such as ``NA`` and ``null`` into missing values.  Reading
+    with ``keep_default_na=False`` and ``dtype={0: str}`` keeps every cell
+    literal; marker columns are then converted numerically, and a coerced NaN
+    is accepted only for recognized missing-marker tokens.
+    """
+
+    frame = pd.read_csv(source, dtype={0: str}, keep_default_na=False)
     if frame.shape[1] < 2:
         raise ValueError("基因型 CSV 必须包含一个 ID 列和至少一个 SNP 列。")
     ids = normalize_ids(frame.iloc[:, 0].tolist(), matrix_name="D_G")
     marker_frame = frame.iloc[:, 1:]
     converted = marker_frame.apply(pd.to_numeric, errors="coerce")
-    # A coerced NaN is a legal missing marker only for recognized tokens;
-    # anything else must keep raising the genotype-format error.
     unrecognized = (
         converted.isna().to_numpy()
         & ~marker_frame.isin(_CSV_MISSING_MARKER_TOKENS).to_numpy()
@@ -465,6 +464,14 @@ def _build_d_matrix_from_csv(
         raise ValueError("基因型列必须只包含 0、1、2 或缺失值。")
     markers = converted.to_numpy(dtype=np.float64)
     _validate_genotypes(markers)
+    return ids, markers
+
+
+def _build_d_matrix_from_csv(
+    bed_file: str, bending_val: float
+) -> tuple[np.ndarray, list[str], str]:
+    log("检测到 CSV 格式基因型，切换到 CSV 读取模式...")
+    ids, markers = read_genotype_csv(bed_file)
     num_individuals, _ = markers.shape
     observed_counts = np.sum(~np.isnan(markers), axis=0)
     observed_markers = observed_counts > 0

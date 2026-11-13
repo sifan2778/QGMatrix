@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Literal
 
 import numpy as np
-import pandas as pd
 import scipy.linalg
 
 from ._logging import log
@@ -26,7 +25,7 @@ from .genomic import (
     _require_nonnegative_real,
     _require_positive_block_size,
     _require_positive_scale,
-    _validate_genotypes,
+    read_genotype_csv,
 )
 from .genomic_inverse import (
     _operator_residuals,
@@ -157,15 +156,7 @@ def _prepare_csv_vitezica_data(source: str) -> _VitezicaData:
     """Read and validate a CSV genotype source once."""
 
     log("检测到 CSV 格式基因型，准备构建 D_G 逆...")
-    frame = pd.read_csv(source, converters={0: lambda value: value})
-    if frame.shape[1] < 2:
-        raise ValueError("基因型 CSV 必须包含一个 ID 列和至少一个 SNP 列。")
-    ids = normalize_ids(frame.iloc[:, 0].tolist(), matrix_name="D_G")
-    try:
-        markers = frame.iloc[:, 1:].to_numpy(dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("基因型列必须只包含 0、1、2 或缺失值。") from exc
-    _validate_genotypes(markers)
+    ids, markers = read_genotype_csv(source)
 
     observed_counts = np.sum(~np.isnan(markers), axis=0)
     observed_markers = observed_counts > 0

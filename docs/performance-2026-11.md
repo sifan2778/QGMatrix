@@ -6,38 +6,62 @@ C 内核、BLAS 原语修正与诊断分级改动在两个 CPU 架构上的正�
 
 ## 平台
 
-| 平台 | 访问方式 | CPU | 内存 | 软件栈 |
-|---|---|---|---|---|
-| HPC4 HET01（x86-64） | HOM03 提交 `het01` 分区 sbatch | 见作业日志 | 64G（作业申请） | `module load ifblup`（Python/numpy/scipy/pysnptools/pytest），gcc |
-| 鲲鹏服务器（aarch64） | `ssh HUAWEI_Wangsonglin` | Kunpeng aarch64, 192 vCPU, 8 NUMA | 753G（共享） | Ubuntu 20.04, Python 3.13.9, numpy 1.26.4, scipy 1.15.3, gcc 9.4.2 |
+| 平台 | 运行方式 | 环境与软件栈 |
+|---|---|---|
+| HPC4 HET04（x86-64） | HOM03 提交 `het04` 分区 sbatch（16 核 / 28G，账号单节点半资源与 CPU-内存绑定限制） | Linux 7.0.0 / glibc 2.39，Python 3.12.12，numpy 2.3.5，`module load ifblup`（含 pysnptools、pytest），gcc |
+| 鲲鹏服务器（aarch64） | `ssh HUAWEI_Wangsonglin` 直接运行，OMP/OPENBLAS 32 线程 | Kunpeng aarch64，192 vCPU / 8 NUMA，Ubuntu 20.04，Python 3.13.9，numpy 1.26.4，scipy 1.15.3，gcc 9.4.2（无 pysnptools，基因型阶段跳过） |
 
-> 数据待填：两平台的完整 `bench_*.json`（见下文复现命令）。
+## 正确性证据（同一份 C 源码，两平台均 648 passed）
 
-## 正确性证据
-
-同一份 C 源码（`qgmatrix/_native/native_core.c`，C99+OpenMP、无
-intrinsics、`-march=native` 自动向量化）在两平台：
-
-- **HET01（x86-64）**：`python -m pytest -q` → 648 passed（含原生内核 vs
-  NumPy 参考实现的逐元素等价断言）。
+- **HET04/HET01（x86-64）**：`python -m pytest -q` → 648 passed（含原生内核 vs
+  NumPy 参考实现的逐元素等价断言；HET01 CentOS7 与 HET04 Ubuntu 两代系统均验证）。
 - **鲲鹏（aarch64）**：`python -m pytest -q` → 648 passed（同上）。
 
-等价性测试要点：tabular A / Henderson A⁻¹ / TDT' 算子与参考实现**逐位相等**
-（相同运算顺序）；全同胞展开逐位相等（跨块值用与参考一致的
-`sqrt(s_r*s_c)` 除子）；压缩残差在 BLAS 归约顺序差异下 `rtol=1e-10` 一致。
+等价性要点：tabular A / Henderson A⁻¹ / TDT' 算子与参考实现**逐位相等**（相同
+运算顺序）；全同胞展开逐位相等（跨块值用与参考一致的 `sqrt(s_r*s_c)` 除子）。
+内核不含任何手写 SIMD intrinsics，跨架构差异完全由 gcc `-march=native`
+自动向量化与 BLAS 后端吸收 —— **一份算法同时适配 x86 与 ARM，无需架构分支**。
 
-开发过程中该测试链在 aarch64 上抓到并修复了两个仅在原生路径暴露的缺陷：
-ParseTuple 实参数量不匹配、以及残差内核把正则化项加错位置
-（`(K+λI)K⁻¹−I = λK⁻¹` 逐元素成立，而非仅对角 +λ）。这验证了
-"回退实现即正确性基线、双平台必跑"的开发纪律。
+开发中该测试链在真实执行时抓到并修复了三个仅在原生/规模路径暴露的缺陷：
+ParseTuple 实参数量、残差内核正则化项位置（`(K+λI)K⁻¹−I = λK⁻¹` 逐元素成立）、
+以及初版 C 残差内核手写 k³ 矩阵乘反被 BLAS 参考路径超越（已删除该内核并
+向量化参考实现的元素最大值双循环）。
+
+## x86-64 实测（HET04，16 线程，--compare，中位单次）
+
+| 阶段 | n | 回退 (s) | 原生 (s) | 加速比 |
+|---|---|---|---|---|
+| A tabular 构建 | 10,000 | 1.76 | 1.37 | **1.29×** |
+| A tabular 构建 | 30,000 | 17.6 | 17.3 | 1.02×（带宽持平） |
+| A⁻¹ Henderson（含 TDT' 残差） | 10,000 | 5.24 | 2.90 | **1.81×** |
+| A⁻¹ Henderson（含 TDT' 残差） | 30,000 | 53.9 | 36.5 | **1.48×** |
+| D_A⁻¹ 全同胞压缩 | 10,000 | 20.98 | 2.56 | **8.20×** |
+| D_A⁻¹ 全同胞压缩 | 30,000 | 187.5 | 24.5 | **7.67×** |
+| G VanRaden（dsyrk，BLAS） | 5,000×20,000 | 5.32 | 5.30 | 1.00×（无回归） |
+| D_G Vitezica（dsyrk，BLAS） | 5,000×20,000 | 5.66 | 5.64 | 1.00×（无回归） |
+| G⁻¹（cholesky，BLAS） | 5,000×20,000 | 6.86 | 6.81 | 1.01×（无回归） |
+| H⁻¹ 组装 strict | 5,000 | 6.57 | 6.53 | 1.01×（无回归） |
+| H⁻¹ 组装 relaxed | 5,000 | 6.34 | 6.26 | 1.01×（无回归） |
+
+50k 规模回退基线（HET01 参考节点）：A tabular 67.3 s、A⁻¹ Henderson 242 s、
+D_A⁻¹ 全同胞 832 s —— 外推原生路径约 12/165/110 s 量级（未在 28G 内存上限内复测）。
+
+> 鲲鹏 compare 数据待填（运行中）。
 
 ## 线程甜点（鲲鹏，dsyrk 6000×2000 / Cholesky 6000）
 
-> 数据待填（OPENBLAS_NUM_THREADS 扫描 1–64）。
+| OPENBLAS 线程 | dsyrk | GFLOP/s | Cholesky |
+|---|---|---|---|
+| 1 | 7.67 s | 9.4 | 4.97 s |
+| 4 | 1.95 s | 37.0 | 6.32 s |
+| 8 | 1.55 s | 46.5 | 5.38 s |
+| 16 | 0.64 s | 111.8 | 6.69 s |
+| 32 | **0.36 s** | **198.5** | **4.46 s** |
+| 64 | 0.43 s | 165.8 | 6.36 s |
 
-## 阶段基准（--compare：NumPy 回退 vs 原生内核）
-
-> 数据待填：两平台 `bench_*.json` 的关键阶段表与加速比。
+结论：鲲鹏 920 上 dsyrk 在 32 线程达峰（~200 GFLOP/s，单线程的 21 倍），
+64 线程回落；Cholesky 对线程数不敏感（10–16 GFLOP/s 波动，共享负载下有噪声）。
+**建议 `OPENBLAS_NUM_THREADS=32`**。
 
 ## 复现命令
 
@@ -46,11 +70,12 @@ ParseTuple 实参数量不匹配、以及残差内核把正则化项加错位置
 bash scripts/build_native.sh
 python -m pytest -q
 python benchmark/bench_kernels.py --pedigree-sizes 10000 30000 \
-  --family-size 4 --compare --output bench_$(uname -m).json
+  --family-size 4 --genotype-sizes 5000 20000 --single-step \
+  --compare --output bench_$(uname -m).json
 
-# 线程扫描（鲲鹏；x86 用相应核数）
+# 线程扫描
 for T in 1 4 8 16 32 64; do OPENBLAS_NUM_THREADS=$T python3 thread_sweep.py; done
 ```
 
-HET01 作业模板：`~/HET01/HPmatrix_perf/run_perf.sbatch`（het01 分区、
-16 核、64G、2h；作业内重新初始化 Modules 并 `module load ifblup`）。
+集群侧：代码与 sbatch 位于 `~/HET01/HPmatrix_perf/`（跨节点可见叶目录），
+结果 JSON 与 Slurm 日志同目录；鲲鹏侧位于 `~/HPmatrix_perf/`。

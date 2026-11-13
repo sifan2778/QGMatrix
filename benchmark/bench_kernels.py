@@ -31,8 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 from qgmatrix import _accel, api  # noqa: E402
 
 try:
-    from pysnptools.snpreader import Bed
-    from pysnptools.util.array import SnpData
+    from pysnptools.snpreader import Bed, SnpData
 except ImportError:  # pragma: no cover
     Bed = None
     SnpData = None
@@ -287,10 +286,11 @@ def main() -> int:
     }
 
     if args.compare:
+        # Capture the native module BEFORE the fallback pass clobbers it.
+        native_module = _accel._native_core
         fallback = run_stage_set(args, "fallback")
-        native_saved = _accel._native_core
-        _accel._native_core = native_saved
-        if native_saved is None:
+        _accel._native_core = native_module
+        if native_module is None:
             report["stages"] = {
                 name: {**record, "mode": "fallback_only"}
                 for name, record in fallback.items()

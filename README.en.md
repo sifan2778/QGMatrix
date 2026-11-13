@@ -277,7 +277,7 @@ Numerical note: `max_residual` is a quality gate, not a tolerance knob. An ill-c
 
 - One n×n float64 matrix occupies about `8·n²` bytes: 10,000² is roughly 0.8 GB, 30,000² about 7.2 GB. Peak usage is higher because inputs, factorizations, inverses, and temporaries coexist.
 - A dense inverse has n² output values and cannot go below that bound. When only `K⁻¹b` is needed, use `pcg_solve` with a `matvec` instead of forming the full inverse.
-- BLAS-bound stages (G/D_G construction, Cholesky) scale with thread count; control them through `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS`. On multi-socket aarch64 servers, sweep the thread count first with `thread_sweep.py`.
+- BLAS-bound stages (G/D_G construction, Cholesky) scale with thread count; control them through `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS`. On multi-socket aarch64 servers, sweep the thread count first with `benchmark/thread_sweep.py`.
 - Before running matrices with n ≥ 2×10⁴ on ARM servers, check transparent hugepages: `cat /sys/kernel/mm/transparent_hugepage/enabled`, expecting `[always]`. With the default `madvise`, stride-heavy stages are markedly slower; if you have permission, enable it temporarily and restore it after the job (see `docs/performance-2026-11.md`).
 
 ### Optional native kernels

@@ -200,6 +200,7 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
         epistatic=object(),
         single_step=object(),
         single_step_dominance=object(),
+        marker_statistics=object(),
     )
     additive_ids = ["ped-1", "ped-2"]
     genomic_ids = ["ped-2"]
@@ -243,6 +244,7 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
         )
         assert kwargs == {
             "_source_capture": ("sha256:genotype", None),
+            "_precomputed_statistics": values.marker_statistics,
         }
         assert pipeline_state.pedigree_dominance is None
         events.append(("build_g", prefix, bending_val))
@@ -257,6 +259,7 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
             }
         )
         assert kwargs.pop("_source_capture") == ("sha256:genotype", None)
+        assert kwargs.pop("_precomputed_statistics") is values.marker_statistics
         assert pipeline_state.additive is None
         assert pipeline_state.genomic is None
         events.append(("build_dg", prefix, kwargs))
@@ -325,6 +328,11 @@ def test_pipeline_preserves_call_order_and_output_naming(monkeypatch):
         pipeline,
         "build_d_matrix_from_pedigree",
         build_pedigree_dominance,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "shared_marker_statistics",
+        lambda _prefix: values.marker_statistics,
     )
     monkeypatch.setattr(pipeline, "build_g_matrix_vanraden", build_genomic)
     monkeypatch.setattr(
@@ -537,6 +545,11 @@ def test_pipeline_npz_records_parameters_and_composed_sources(monkeypatch):
         pipeline,
         "pedigree_fingerprint",
         lambda _pedigree: "sha256:pedigree",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "shared_marker_statistics",
+        lambda _prefix: None,
     )
     monkeypatch.setattr(
         pipeline,

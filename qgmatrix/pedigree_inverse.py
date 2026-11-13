@@ -22,6 +22,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from . import _accel
 from .linalg import (
     DEFAULT_MAX_INVERSE_RESIDUAL,
     FallbackStrategy,
@@ -290,6 +291,17 @@ def _compressed_residuals(
 ) -> tuple[float, float]:
     """Calculate full-matrix residuals in the exact orthogonal decomposition."""
 
+    native_result = _accel.compressed_residuals(
+        class_mean,
+        class_mean_inverse,
+        class_sizes,
+        contrast_eigenvalues,
+        regularization,
+        isolated_count,
+    )
+    if native_result is not None:
+        return native_result
+
     class_count = len(class_sizes)
     mean_target = class_mean.copy()
     mean_target.flat[:: class_count + 1] += regularization
@@ -351,9 +363,34 @@ def _expand_compressed_inverse(
             raise RuntimeError("internal error: inverse output buffer has wrong shape")
         inverse = output
         inverse.fill(0.0)
+    if not _accel.fullsib_expand(
+        class_mean_inverse,
+        partition.member_indices,
+        class_sizes,
+        contrast_eigenvalues,
+        out=inverse,
+    ):
+        _expand_compressed_inverse_reference(
+            class_mean_inverse,
+            partition,
+            class_sizes,
+            contrast_eigenvalues,
+            inverse,
+        )
     if partition.isolated_count:
         isolated = np.asarray(partition.isolated_indices, dtype=np.intp)
         inverse[isolated, isolated] = 1.0 / (1.0 + regularization)
+    return inverse
+
+
+def _expand_compressed_inverse_reference(
+    class_mean_inverse: np.ndarray,
+    partition: DAInversePartition,
+    class_sizes: np.ndarray,
+    contrast_eigenvalues: np.ndarray,
+    inverse: np.ndarray,
+) -> None:
+    """Reference expansion loop: the portable fallback for the native kernel."""
 
     class_count = partition.full_sib_class_count
     for row in range(class_count):
@@ -380,7 +417,6 @@ def _expand_compressed_inverse(
         within_value = diagonal_mean - contrast_inverse / size
         inverse[np.ix_(row_members, row_members)] = within_value
         inverse[row_members, row_members] += contrast_inverse
-    return inverse
 
 
 def _compressed_inverse(

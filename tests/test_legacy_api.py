@@ -44,6 +44,7 @@ _EXPECTED_SIGNATURES = {
         ("block_size", _POSITIONAL, 2048),
         ("_source_provenance", _KEYWORD_ONLY, None),
         ("_source_capture", _KEYWORD_ONLY, None),
+        ("_precomputed_statistics", _KEYWORD_ONLY, None),
     ),
     "build_d_matrix_vitezica": (
         ("bed_file", _POSITIONAL, _REQUIRED),
@@ -51,6 +52,7 @@ _EXPECTED_SIGNATURES = {
         ("bending_val", _POSITIONAL, 0.0),
         ("_source_provenance", _KEYWORD_ONLY, None),
         ("_source_capture", _KEYWORD_ONLY, None),
+        ("_precomputed_statistics", _KEYWORD_ONLY, None),
     ),
     "build_e_matrix_hadamard": (("G_matrix", _POSITIONAL, _REQUIRED),),
     "HMatrixBuilder": (

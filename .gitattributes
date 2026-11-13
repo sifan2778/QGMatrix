@@ -1,0 +1,6 @@
+# Keep native-kernel sources and shell scripts byte-exact on every platform
+# so field compilation on Linux clusters is never affected by CRLF.
+*.c text eol=lf
+*.sh text eol=lf
+*.py text
+*.md text

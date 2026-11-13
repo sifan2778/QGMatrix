@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from ._logging import log
+from .linalg import _gram_accumulate_upper, _mirror_upper_triangle
 from .provenance import (
     GenomicFactorFingerprinter,
     GenotypeSourceCapture,
@@ -148,6 +149,48 @@ def calculate_allele_frequencies(bed_reader: Any, block_size: int = 2048) -> np.
     return frequencies
 
 
+@dataclass(frozen=True, slots=True)
+class MarkerStatistics:
+    """Per-marker statistics shared across genomic builders.
+
+    A pipeline that builds both ``G`` and ``D_G`` from one PLINK source
+    decodes the genotypes once for these statistics instead of once per
+    builder (four decode passes collapse to two: statistics plus one build
+    pass per matrix).
+    """
+
+    frequencies: np.ndarray
+    observed_markers: np.ndarray
+    variable_markers: np.ndarray | None
+
+    def validate_for(self, num_snps: int) -> None:
+        """Reject statistics computed from a different source shape."""
+
+        if (
+            self.frequencies.shape != (num_snps,)
+            or self.observed_markers.shape != (num_snps,)
+            or (
+                self.variable_markers is not None
+                and self.variable_markers.shape != (num_snps,)
+            )
+        ):
+            raise ValueError(
+                f"预计算标记统计与当前 PLINK 源的 SNP 数量 ({num_snps}) 不一致"
+            )
+
+
+def shared_marker_statistics(bed_file: str, block_size: int = 2048) -> MarkerStatistics:
+    """Decode one PLINK source once and return its shared marker statistics."""
+
+    bed_reader = _require_bed_reader()(bed_file, count_A1=False)
+    frequencies, observed_markers, variable_markers = _frequency_statistics(
+        bed_reader,
+        _require_positive_block_size(block_size),
+        track_variability=True,
+    )
+    return MarkerStatistics(frequencies, observed_markers, variable_markers)
+
+
 def _require_positive_scale(scale: float, matrix_name: str) -> None:
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError(
@@ -175,7 +218,12 @@ class _VanRadenData:
         return int(np.count_nonzero(self.informative_markers))
 
 
-def _prepare_vanraden_data(bed_file: str, block_size: int) -> _VanRadenData:
+def _prepare_vanraden_data(
+    bed_file: str,
+    block_size: int,
+    *,
+    precomputed: MarkerStatistics | None = None,
+) -> _VanRadenData:
     """Open and validate one PLINK source and calculate VanRaden statistics."""
 
     bed_reader = _require_bed_reader()(bed_file, count_A1=False)
@@ -184,11 +232,17 @@ def _prepare_vanraden_data(bed_file: str, block_size: int) -> _VanRadenData:
     ids = normalize_ids(bed_reader.iid[:, 1].tolist(), matrix_name="G")
     log(f"个体数量: {num_individuals}, SNP 数量: {num_snps}")
 
-    frequencies, observed_markers, informative_markers = _frequency_statistics(
-        bed_reader,
-        block_size,
-        track_variability=True,
-    )
+    if precomputed is not None:
+        precomputed.validate_for(num_snps)
+        frequencies = precomputed.frequencies
+        observed_markers = precomputed.observed_markers
+        informative_markers = precomputed.variable_markers
+    else:
+        frequencies, observed_markers, informative_markers = _frequency_statistics(
+            bed_reader,
+            block_size,
+            track_variability=True,
+        )
     assert informative_markers is not None
     scale = float(
         np.sum(2 * frequencies[observed_markers] * (1 - frequencies[observed_markers]))
@@ -239,13 +293,19 @@ def _build_g_from_prepared(
 ) -> np.ndarray:
     """Materialize a dense G from already validated VanRaden source data."""
 
-    genomic = np.zeros((data.num_individuals, data.num_individuals), dtype=np.float64)
+    # F-order accumulator: dsyrk updates only the stored upper triangle, at
+    # half the flops and memory traffic of the previous general gemm loop.
+    gram = np.zeros(
+        (data.num_individuals, data.num_individuals), dtype=np.float64, order="F"
+    )
     for start, end, centered in _iter_centered_vanraden_blocks(data, block_size):
         if _factor_fingerprinter is not None:
             _factor_fingerprinter.update(centered)
-        genomic += np.dot(centered, centered.T)
+        _gram_accumulate_upper(gram, centered)
         if (start // block_size) % 5 == 0:
             log(f"G 矩阵构建进度: {end}/{data.num_snps} 个 SNP...")
+    genomic = _mirror_upper_triangle(gram)
+    del gram
     genomic /= data.scale
     if bending_val > 0:
         genomic.flat[:: data.num_individuals + 1] += bending_val
@@ -275,6 +335,7 @@ def build_g_matrix_vanraden(
     *,
     _source_provenance: MutableMapping[str, str] | None = None,
     _source_capture: GenotypeSourceCapture | None = None,
+    _precomputed_statistics: MarkerStatistics | None = None,
 ) -> tuple[np.ndarray, list[str]]:
     """Build VanRaden Method 1 ``G`` from a PLINK binary prefix."""
 
@@ -285,7 +346,11 @@ def build_g_matrix_vanraden(
         if _source_capture is None
         else _source_capture
     )
-    data = _prepare_vanraden_data(bed_file, block_size)
+    data = _prepare_vanraden_data(
+        bed_file,
+        block_size,
+        precomputed=_precomputed_statistics,
+    )
     log(f"开始构建 G 矩阵 (个体数: {data.num_individuals})...")
     factor_fingerprinter = GenomicFactorFingerprinter(
         "G",
@@ -319,6 +384,7 @@ def build_d_matrix_vitezica(
     *,
     _source_provenance: MutableMapping[str, str] | None = None,
     _source_capture: GenotypeSourceCapture | None = None,
+    _precomputed_statistics: MarkerStatistics | None = None,
 ) -> tuple[np.ndarray, list[str]]:
     """Build the Vitezica genomic dominance matrix ``D_G``.
 
@@ -344,6 +410,7 @@ def build_d_matrix_vitezica(
             bed_file,
             block_size,
             bending_val,
+            _precomputed_statistics=_precomputed_statistics,
         )
     verify_genotype_source_unchanged(
         bed_file,
@@ -397,23 +464,34 @@ def _build_d_matrix_from_csv(
         encoded.shape[1],
     )
     factor_fingerprinter.update(encoded)
-    dominance = np.dot(encoded, encoded.T) / scale
+    gram = np.zeros((num_individuals, num_individuals), dtype=np.float64, order="F")
+    _gram_accumulate_upper(gram, encoded)
+    dominance = _mirror_upper_triangle(gram) / scale
+    del gram
     if bending_val > 0:
         dominance.flat[:: num_individuals + 1] += bending_val
     return dominance, ids, factor_fingerprinter.finish()
 
 
 def _build_d_matrix_from_bed(
-    bed_file: str, block_size: int, bending_val: float
+    bed_file: str,
+    block_size: int,
+    bending_val: float,
+    *,
+    _precomputed_statistics: MarkerStatistics | None = None,
 ) -> tuple[np.ndarray, list[str], str]:
-
     bed_reader = _require_bed_reader()(bed_file, count_A1=False)
     num_individuals = bed_reader.iid_count
     num_snps = bed_reader.sid_count
     ids = normalize_ids(bed_reader.iid[:, 1].tolist(), matrix_name="D_G")
     log(f"开始构建 D 矩阵 (Vitezica), 个体: {num_individuals}, SNP: {num_snps}")
 
-    frequencies, observed_markers, _ = _frequency_statistics(bed_reader, block_size)
+    if _precomputed_statistics is not None:
+        _precomputed_statistics.validate_for(num_snps)
+        frequencies = _precomputed_statistics.frequencies
+        observed_markers = _precomputed_statistics.observed_markers
+    else:
+        frequencies, observed_markers, _ = _frequency_statistics(bed_reader, block_size)
     complements = 1.0 - frequencies
     scale = np.sum(
         (2 * frequencies[observed_markers] * complements[observed_markers]) ** 2
@@ -428,7 +506,9 @@ def _build_d_matrix_from_bed(
         int(np.count_nonzero(informative_markers)),
     )
 
-    dominance = np.zeros((num_individuals, num_individuals), dtype=np.float64)
+    dominance = np.zeros(
+        (num_individuals, num_individuals), dtype=np.float64, order="F"
+    )
     for start in range(0, num_snps, block_size):
         end = min(start + block_size, num_snps)
         marker_block = bed_reader[:, start:end].read(dtype=np.float64).val
@@ -439,11 +519,11 @@ def _build_d_matrix_from_bed(
         frequency_block = frequencies[start:end][active]
         encoded = _encode_vitezica(marker_block, frequency_block)
         factor_fingerprinter.update(encoded)
-        dominance += np.dot(encoded, encoded.T)
+        _gram_accumulate_upper(dominance, encoded)
         if (start // block_size) % 5 == 0:
             log(f"D 矩阵构建进度: {end}/{num_snps} 个 SNP...")
 
-    dominance /= scale
+    dominance = _mirror_upper_triangle(dominance) / scale
     if bending_val > 0:
         dominance.flat[:: num_individuals + 1] += bending_val
     return dominance, ids, factor_fingerprinter.finish()
@@ -464,8 +544,10 @@ def build_e_matrix_hadamard(G_matrix: np.ndarray) -> np.ndarray:
 
 
 __all__ = [
+    "MarkerStatistics",
     "build_d_matrix_vitezica",
     "build_e_matrix_hadamard",
     "build_g_matrix_vanraden",
     "calculate_allele_frequencies",
+    "shared_marker_statistics",
 ]

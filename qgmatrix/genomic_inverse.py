@@ -16,6 +16,7 @@ import numpy as np
 import scipy.linalg
 
 from .genomic import (
+    MarkerStatistics,
     _build_g_from_prepared,
     _iter_centered_vanraden_blocks,
     _prepare_vanraden_data,
@@ -24,8 +25,11 @@ from .genomic import (
     _VanRadenData,
 )
 from .linalg import (
+    _RESIDUAL_SAMPLE_COLUMNS,
     DEFAULT_MAX_INVERSE_RESIDUAL,
     InverseResult,
+    ResidualCheck,
+    _deterministic_column_sample,
     _validated_max_inverse_residual,
     invert_spd,
     require_inverse_quality,
@@ -47,6 +51,10 @@ GInverseBackend = Literal["cholesky", "woodbury"]
 AUTO_G_INVERSE_POLICY = "positive-total-ridge-and-2q-lt-n-v1"
 AUTO_WOODBURY_MIN_INDIVIDUAL_TO_MARKER_RATIO = 2
 _RESIDUAL_COLUMN_BLOCK_SIZE = 256
+# The exact operator-residual sweep costs 2*n^2*q flops while the Woodbury
+# core costs 3*n*q^2; with the 2q < n selection rule the sweep dominates
+# beyond this n*q work threshold, so auto mode samples columns there.
+_SAMPLED_RESIDUAL_WORK_THRESHOLD = 1 << 22
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,11 +233,59 @@ def _operator_residuals(
     return float(np.sqrt(squared_frobenius)), maximum
 
 
+def _sampled_operator_residuals(
+    centered_transpose: np.ndarray,
+    scale: float,
+    total_ridge: float,
+    inverse: np.ndarray,
+    sample: np.ndarray,
+) -> tuple[float, float]:
+    """Estimate operator residuals from a deterministic column sample.
+
+    ``residual_frobenius`` is the unbiased ``n / k`` scaled Frobenius estimate;
+    ``residual_max`` covers the sampled columns only (a lower bound).  The
+    sampled sweep costs 2*n*q*k flops instead of 2*n^2*q.
+    """
+
+    size = inverse.shape[0]
+    inverse_columns = inverse[:, sample]
+    projected = centered_transpose @ inverse_columns
+    residual = (centered_transpose.T @ projected) / scale
+    residual += total_ridge * inverse_columns
+    residual[sample, np.arange(len(sample))] -= 1.0
+    if not np.all(np.isfinite(residual)):
+        raise FloatingPointError("Woodbury inverse residual is not finite")
+    squared_frobenius = float(np.sum(np.square(residual))) * size / len(sample)
+    maximum = float(np.max(np.abs(residual), initial=0.0))
+    return float(np.sqrt(squared_frobenius)), maximum
+
+
+def _woodbury_residual_mode(
+    residual_check: str,
+    num_individuals: int,
+    num_effective_markers: int,
+) -> bool:
+    """Validate the residual mode and decide sampling for the Woodbury path."""
+
+    if residual_check not in ("auto", "full", "sampled"):
+        raise ValueError("residual_check must be 'auto', 'full', or 'sampled'")
+    if residual_check == "full":
+        return False
+    if residual_check == "sampled":
+        return num_individuals > _RESIDUAL_SAMPLE_COLUMNS
+    return (
+        num_individuals * max(num_effective_markers, 1)
+        > _SAMPLED_RESIDUAL_WORK_THRESHOLD
+    )
+
+
 def _woodbury_inverse(
     data: _VanRadenData,
     block_size: int,
     total_ridge: float,
     factor_fingerprinter: GenomicFactorFingerprinter,
+    *,
+    residual_check: ResidualCheck = "auto",
 ) -> tuple[np.ndarray, float, float]:
     """Construct the full exact inverse without materializing the source G."""
 
@@ -263,12 +319,25 @@ def _woodbury_inverse(
         del whitened, factor, gram
     inverse.flat[:: data.num_individuals + 1] += 1.0 / total_ridge
     _symmetrize_in_place(inverse)
-    residual_frobenius, residual_max = _operator_residuals(
-        centered_transpose,
-        data.scale,
-        total_ridge,
-        inverse,
-    )
+    if _woodbury_residual_mode(
+        residual_check,
+        data.num_individuals,
+        data.num_effective_markers,
+    ):
+        residual_frobenius, residual_max = _sampled_operator_residuals(
+            centered_transpose,
+            data.scale,
+            total_ridge,
+            inverse,
+            _deterministic_column_sample(data.num_individuals),
+        )
+    else:
+        residual_frobenius, residual_max = _operator_residuals(
+            centered_transpose,
+            data.scale,
+            total_ridge,
+            inverse,
+        )
     return inverse, residual_frobenius, residual_max
 
 
@@ -280,9 +349,25 @@ def build_g_inverse_vanraden(
     inverse_method: GInverseRequest = "auto",
     lambda_reg: float = 0.0,
     max_residual: float = DEFAULT_MAX_INVERSE_RESIDUAL,
+    residual_check: ResidualCheck = "auto",
     _source_capture: GenotypeSourceCapture | None = None,
+    _precomputed_statistics: MarkerStatistics | None = None,
 ) -> GenomicInverseResult:
-    """Build an exact dense inverse of a regularized VanRaden G matrix."""
+    """Build an exact dense inverse of a regularized VanRaden G matrix.
+
+    ``residual_check`` selects the identity-residual diagnostic mode for the
+    Woodbury path (``"auto"`` samples columns once n*q exceeds 2**22; the
+    reported Frobenius value is then an unbiased estimate and the maximum a
+    lower bound — see :func:`qgmatrix.linalg.invert_spd`).
+    """
+
+    if (
+        _precomputed_statistics is not None
+        and _precomputed_statistics.variable_markers is None
+    ):
+        raise ValueError(
+            "预计算标记统计缺少变异信息；请用 shared_marker_statistics 生成"
+        )
 
     normalized_block_size = _require_positive_block_size(block_size)
     requested = _require_inverse_method(inverse_method)
@@ -297,7 +382,11 @@ def build_g_inverse_vanraden(
         if _source_capture is None
         else _source_capture
     )
-    data = _prepare_vanraden_data(bed_file, normalized_block_size)
+    data = _prepare_vanraden_data(
+        bed_file,
+        normalized_block_size,
+        precomputed=_precomputed_statistics,
+    )
     factor_fingerprinter = GenomicFactorFingerprinter(
         "G",
         data.ids,
@@ -318,7 +407,11 @@ def build_g_inverse_vanraden(
             normalized_block_size,
             _factor_fingerprinter=factor_fingerprinter,
         )
-        diagnostics = invert_spd(genomic, lambda_reg=lambda_reg)
+        diagnostics = invert_spd(
+            genomic,
+            lambda_reg=lambda_reg,
+            residual_check=residual_check,
+        )
         inverse = diagnostics.inverse
     else:
         inverse, residual_frobenius, residual_max = _woodbury_inverse(
@@ -326,6 +419,7 @@ def build_g_inverse_vanraden(
             normalized_block_size,
             total_ridge,
             factor_fingerprinter,
+            residual_check=residual_check,
         )
         diagnostics = InverseResult(
             inverse=inverse,

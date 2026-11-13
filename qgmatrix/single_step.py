@@ -158,10 +158,12 @@ def _compute_target_delta(
 
     mixed_inverse = tau * g22_inverse + (1.0 - omega) * a22_inverse
     log("正在计算混合逆矩阵 H22...")
-    try:
-        h22 = np.linalg.inv(mixed_inverse)
-    except np.linalg.LinAlgError:
-        h22 = np.linalg.pinv(mixed_inverse)
+    # The mixed inverse of SPD blocks is SPD: Cholesky inversion costs 4/3 m^3
+    # flops versus 2 m^3 for the general LU path previously used here.
+    h22 = _invert_spd(
+        mixed_inverse,
+        "警告: H22 混合逆矩阵奇异，使用伪逆 (pinv)...",
+    )
     delta = h22 - a22
     del h22
     gc.collect()

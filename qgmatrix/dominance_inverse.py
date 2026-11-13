@@ -19,6 +19,7 @@ import scipy.linalg
 
 from ._logging import log
 from .genomic import (
+    MarkerStatistics,
     _encode_vitezica,
     _frequency_statistics,
     _require_bed_reader,
@@ -31,12 +32,16 @@ from .genomic_inverse import (
     _operator_residuals,
     _require_count,
     _require_inverse_method,
+    _sampled_operator_residuals,
     _symmetrize_in_place,
     _total_ridge,
+    _woodbury_residual_mode,
 )
 from .linalg import (
     DEFAULT_MAX_INVERSE_RESIDUAL,
     InverseResult,
+    ResidualCheck,
+    _deterministic_column_sample,
     _validated_max_inverse_residual,
     invert_spd,
     require_inverse_quality,
@@ -184,7 +189,12 @@ def _prepare_csv_vitezica_data(source: str) -> _VitezicaData:
     )
 
 
-def _prepare_plink_vitezica_data(source: str, block_size: int) -> _VitezicaData:
+def _prepare_plink_vitezica_data(
+    source: str,
+    block_size: int,
+    *,
+    precomputed: MarkerStatistics | None = None,
+) -> _VitezicaData:
     """Open and validate a PLINK source and calculate Vitezica statistics."""
 
     bed_reader = _require_bed_reader()(source, count_A1=False)
@@ -192,7 +202,12 @@ def _prepare_plink_vitezica_data(source: str, block_size: int) -> _VitezicaData:
     num_snps = bed_reader.sid_count
     ids = normalize_ids(bed_reader.iid[:, 1].tolist(), matrix_name="D_G")
     log(f"准备构建 D_G 逆，个体数量: {num_individuals}, SNP 数量: {num_snps}")
-    frequencies, observed_markers, _ = _frequency_statistics(bed_reader, block_size)
+    if precomputed is not None:
+        precomputed.validate_for(num_snps)
+        frequencies = precomputed.frequencies
+        observed_markers = precomputed.observed_markers
+    else:
+        frequencies, observed_markers, _ = _frequency_statistics(bed_reader, block_size)
     informative_markers = _informative_vitezica_markers(frequencies, observed_markers)
     scale = _vitezica_scale(frequencies, observed_markers)
     return _VitezicaData(
@@ -210,14 +225,21 @@ def _prepare_plink_vitezica_data(source: str, block_size: int) -> _VitezicaData:
 
 
 def _prepare_vitezica_data(
-    source: str | os.PathLike[str], block_size: int
+    source: str | os.PathLike[str],
+    block_size: int,
+    *,
+    precomputed: MarkerStatistics | None = None,
 ) -> _VitezicaData:
     """Prepare either supported genotype source with one shared contract."""
 
     normalized = _normalized_source(source)
     if normalized.casefold().endswith(".csv"):
         return _prepare_csv_vitezica_data(normalized)
-    return _prepare_plink_vitezica_data(normalized, block_size)
+    return _prepare_plink_vitezica_data(
+        normalized,
+        block_size,
+        precomputed=precomputed,
+    )
 
 
 def _iter_encoded_vitezica_blocks(
@@ -351,6 +373,8 @@ def _woodbury_inverse(
     block_size: int,
     total_ridge: float,
     factor_fingerprinter: GenomicFactorFingerprinter,
+    *,
+    residual_check: ResidualCheck = "auto",
 ) -> tuple[np.ndarray, float, float]:
     """Construct the full exact inverse without materializing ``D_G``."""
 
@@ -386,12 +410,25 @@ def _woodbury_inverse(
         del whitened, factor, dual
     inverse.flat[:: data.num_individuals + 1] += 1.0 / total_ridge
     _symmetrize_in_place(inverse)
-    residual_frobenius, residual_max = _operator_residuals(
-        encoded_transpose,
-        data.scale,
-        total_ridge,
-        inverse,
-    )
+    if _woodbury_residual_mode(
+        residual_check,
+        data.num_individuals,
+        effective_marker_count,
+    ):
+        residual_frobenius, residual_max = _sampled_operator_residuals(
+            encoded_transpose,
+            data.scale,
+            total_ridge,
+            inverse,
+            _deterministic_column_sample(data.num_individuals),
+        )
+    else:
+        residual_frobenius, residual_max = _operator_residuals(
+            encoded_transpose,
+            data.scale,
+            total_ridge,
+            inverse,
+        )
     return inverse, residual_frobenius, residual_max
 
 
@@ -403,9 +440,15 @@ def build_dg_inverse_vitezica(
     inverse_method: DGInverseRequest = "auto",
     lambda_reg: float = 0.0,
     max_residual: float = DEFAULT_MAX_INVERSE_RESIDUAL,
+    residual_check: ResidualCheck = "auto",
     _source_capture: GenotypeSourceCapture | None = None,
+    _precomputed_statistics: MarkerStatistics | None = None,
 ) -> GenomicDominanceInverseResult:
-    """Build an exact dense inverse of a regularized Vitezica ``D_G`` matrix."""
+    """Build an exact dense inverse of a regularized Vitezica ``D_G`` matrix.
+
+    ``residual_check`` selects the identity-residual diagnostic mode; see
+    :func:`qgmatrix.linalg.invert_spd` for the sampling semantics.
+    """
 
     normalized_block_size = _require_positive_block_size(block_size)
     requested = _require_inverse_method(inverse_method)
@@ -423,7 +466,11 @@ def build_dg_inverse_vitezica(
         if _source_capture is None
         else _source_capture
     )
-    data = _prepare_vitezica_data(genotype_source, normalized_block_size)
+    data = _prepare_vitezica_data(
+        genotype_source,
+        normalized_block_size,
+        precomputed=_precomputed_statistics,
+    )
     effective_marker_count = data.num_effective_markers
     factor_fingerprinter = GenomicFactorFingerprinter(
         "D_G",
@@ -447,7 +494,11 @@ def build_dg_inverse_vitezica(
         )
         _release_prepared_source(data)
         try:
-            diagnostics = invert_spd(dominance, lambda_reg=regularization)
+            diagnostics = invert_spd(
+                dominance,
+                lambda_reg=regularization,
+                residual_check=residual_check,
+            )
         except np.linalg.LinAlgError as exc:
             if total_ridge == 0:
                 raise np.linalg.LinAlgError(
@@ -464,6 +515,7 @@ def build_dg_inverse_vitezica(
             normalized_block_size,
             total_ridge,
             factor_fingerprinter,
+            residual_check=residual_check,
         )
         diagnostics = InverseResult(
             inverse=inverse,

@@ -13,6 +13,7 @@ from .genomic import (
     build_d_matrix_vitezica,
     build_e_matrix_hadamard,
     build_g_matrix_vanraden,
+    shared_marker_statistics,
 )
 from .io import _save_verified_matrix as save_matrix
 from .pedigree import (
@@ -52,6 +53,9 @@ class _PipelineState:
     genomic_dominance: Any | None = None
     genomic_dominance_ids: Any | None = None
     genomic_dominance_metadata: Any | None = None
+    # Shared per-marker statistics let the G and D_G stages decode the PLINK
+    # source once for frequencies instead of once per builder.
+    marker_statistics: Any | None = None
 
 
 def _save_built_matrix(
@@ -229,6 +233,7 @@ def _run_additive_genomic_stage(
             bending_val=bending,
             _source_provenance=genomic_provenance,
             _source_capture=source_capture,
+            _precomputed_statistics=state.marker_statistics,
         )
         state.genomic_metadata = {
             "method": "VanRaden1",
@@ -338,6 +343,7 @@ def _run_genomic_dominance_stage(
         bending_val=dg_bending,
         _source_provenance=dominance_provenance,
         _source_capture=source_capture,
+        _precomputed_statistics=state.marker_statistics,
     )
     state.genomic_dominance_metadata = {
         "method": "Vitezica",
@@ -552,6 +558,10 @@ def run_matrix_pipeline(
         os.makedirs(output_directory, exist_ok=True)
 
     state = _PipelineState()
+    if bfile_prefix and build_de and os.path.exists(bfile_prefix + ".bed"):
+        # Decode the PLINK source once for marker statistics so the G and D_G
+        # stages share one frequency pass instead of one decode each.
+        state.marker_statistics = shared_marker_statistics(bfile_prefix)
     try:
         _run_additive_pedigree_stage(
             state,

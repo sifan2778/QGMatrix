@@ -8,6 +8,8 @@ the result can be saved or inverted without losing that labelling information.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from os import PathLike, fspath
@@ -52,10 +54,12 @@ from .pedigree_inverse import build_da_inverse_from_pedigree
 from .provenance import (
     UNVERIFIED_PROVENANCE_STATUS,
     VERIFIED_PROVENANCE_STATUS,
+    integrity_reverify_enabled,
     is_sha256_fingerprint,
     matrix_definition_policy,
     matrix_fingerprint,
     pedigree_fingerprint,
+    relaxed_integrity_checks,
     structured_fingerprint,
 )
 from .single_step import HMatrixBuilder, build_hd_matrix
@@ -63,6 +67,25 @@ from .single_step_inverse import build_single_step_inverse
 from .validation import normalize_ids, validate_relationship_matrix
 
 PathInput = str | PathLike[str]
+
+
+@contextmanager
+def _integrity_scope(reverify_integrity: bool) -> Iterator[None]:
+    """Apply the caller's per-reuse integrity re-verification policy."""
+
+    if reverify_integrity:
+        yield
+        return
+    with relaxed_integrity_checks():
+        yield
+
+
+def _validate_reverify_integrity(value: Any) -> bool:
+    """Accept only explicit booleans for the integrity re-check policy."""
+
+    if not isinstance(value, (bool, np.bool_)):
+        raise TypeError("reverify_integrity 必须是布尔值")
+    return bool(value)
 
 
 def _validate_optional_output_path(output_path: PathInput | None) -> None:
@@ -180,6 +203,32 @@ class RelationshipMatrix:
 
     def _assert_matrix_integrity(self) -> str:
         """Reject mutation of a labelled artifact after it was constructed."""
+
+        if not integrity_reverify_enabled():
+            # Relaxed mode (explicit opt-in via relaxed_integrity_checks or
+            # reverify_integrity=False): skip the O(n^2) content re-hash and
+            # trust the constructor seal, while still rejecting every mutation
+            # observable through the cheap structural fields.
+            if (
+                self.kind != self._integrity_kind
+                or self._provenance_verified != self._integrity_provenance_verified
+                or self.metadata.get("matrix_fingerprint")
+                != self._integrity_fingerprint
+                or structured_fingerprint(self.metadata)
+                != self._metadata_integrity_fingerprint
+                or structured_fingerprint(
+                    _diagnostics_integrity_payload(
+                        self.diagnostics,
+                        self._integrity_fingerprint,
+                    )
+                )
+                != self._diagnostics_integrity_fingerprint
+            ):
+                raise ValueError(
+                    f"{self.kind} artifact matrix, IDs, kind, metadata, or "
+                    "diagnostics changed after loading/building"
+                )
+            return self._integrity_fingerprint
 
         current_fingerprint = matrix_fingerprint(self.matrix, self.ids)
         current_metadata_fingerprint = structured_fingerprint(self.metadata)
@@ -921,52 +970,58 @@ def build_h(
     omega: float = 1.0,
     use_float32: bool = False,
     lambda_reg: float = 0.0,
+    reverify_integrity: bool = True,
     output_path: PathInput | None = None,
 ) -> RelationshipMatrix:
-    """Build the single-step additive relationship matrix ``H``."""
+    """Build the single-step additive relationship matrix ``H``.
+
+    ``reverify_integrity=False`` skips the per-reuse dense re-hash of source
+    artifacts built in the same call; the default re-verifies everything.
+    """
 
     _validate_optional_output_path(output_path)
     if not isinstance(use_float32, (bool, np.bool_)):
         raise TypeError("use_float32 必须是布尔值")
     use_float32 = bool(use_float32)
-    additive_matrix, additive_ids, additive_source = _matrix_parts_with_source(
-        additive,
-        additive_ids,
-        matrix_name="A",
-        expected_kind="A",
-    )
-    genomic_matrix, genomic_ids, genomic_source = _matrix_parts_with_source(
-        genomic,
-        genomic_ids,
-        matrix_name="G",
-        expected_kind="G",
-    )
-    matrix, result_ids = HMatrixBuilder(
-        additive_matrix,
-        additive_ids,
-        genomic_matrix,
-        genomic_ids,
-    ).compute(
-        tau=tau,
-        omega=omega,
-        use_float32=use_float32,
-        lambda_reg=lambda_reg,
-    )
-    return _finish(
-        matrix,
-        result_ids,
-        kind="H",
-        metadata={
-            "method": "Martini",
-            "definition_policy": matrix_definition_policy("H"),
-            "tau": float(tau),
-            "omega": float(omega),
-            "use_float32": bool(use_float32),
-            "lambda_reg": float(lambda_reg),
-            "sources": {"A": additive_source, "G": genomic_source},
-        },
-        output_path=output_path,
-    )
+    with _integrity_scope(_validate_reverify_integrity(reverify_integrity)):
+        additive_matrix, additive_ids, additive_source = _matrix_parts_with_source(
+            additive,
+            additive_ids,
+            matrix_name="A",
+            expected_kind="A",
+        )
+        genomic_matrix, genomic_ids, genomic_source = _matrix_parts_with_source(
+            genomic,
+            genomic_ids,
+            matrix_name="G",
+            expected_kind="G",
+        )
+        matrix, result_ids = HMatrixBuilder(
+            additive_matrix,
+            additive_ids,
+            genomic_matrix,
+            genomic_ids,
+        ).compute(
+            tau=tau,
+            omega=omega,
+            use_float32=use_float32,
+            lambda_reg=lambda_reg,
+        )
+        return _finish(
+            matrix,
+            result_ids,
+            kind="H",
+            metadata={
+                "method": "Martini",
+                "definition_policy": matrix_definition_policy("H"),
+                "tau": float(tau),
+                "omega": float(omega),
+                "use_float32": bool(use_float32),
+                "lambda_reg": float(lambda_reg),
+                "sources": {"A": additive_source, "G": genomic_source},
+            },
+            output_path=output_path,
+        )
 
 
 def build_hd(
@@ -979,51 +1034,57 @@ def build_hd(
     omega: float = 1.0,
     use_float32: bool = False,
     lambda_reg: float = 0.0,
+    reverify_integrity: bool = True,
     output_path: PathInput | None = None,
 ) -> RelationshipMatrix:
-    """Build the single-step dominance relationship matrix ``H_D``."""
+    """Build the single-step dominance relationship matrix ``H_D``.
+
+    ``reverify_integrity=False`` skips the per-reuse dense re-hash of source
+    artifacts built in the same call; the default re-verifies everything.
+    """
 
     _validate_optional_output_path(output_path)
     if not isinstance(use_float32, (bool, np.bool_)):
         raise TypeError("use_float32 必须是布尔值")
     use_float32 = bool(use_float32)
-    pedigree_matrix, pedigree_ids, pedigree_source = _matrix_parts_with_source(
-        pedigree_dominance,
-        pedigree_ids,
-        matrix_name="D_A",
-        expected_kind="D_A",
-    )
-    genomic_matrix, genomic_ids, genomic_source = _matrix_parts_with_source(
-        genomic_dominance,
-        genomic_ids,
-        matrix_name="D_G",
-        expected_kind="D_G",
-    )
-    matrix, result_ids = build_hd_matrix(
-        pedigree_matrix,
-        pedigree_ids,
-        genomic_matrix,
-        genomic_ids,
-        tau=tau,
-        omega=omega,
-        use_float32=use_float32,
-        lambda_reg=lambda_reg,
-    )
-    return _finish(
-        matrix,
-        result_ids,
-        kind="H_D",
-        metadata={
-            "method": "Martini",
-            "definition_policy": matrix_definition_policy("H_D"),
-            "tau": float(tau),
-            "omega": float(omega),
-            "use_float32": bool(use_float32),
-            "lambda_reg": float(lambda_reg),
-            "sources": {"D_A": pedigree_source, "D_G": genomic_source},
-        },
-        output_path=output_path,
-    )
+    with _integrity_scope(_validate_reverify_integrity(reverify_integrity)):
+        pedigree_matrix, pedigree_ids, pedigree_source = _matrix_parts_with_source(
+            pedigree_dominance,
+            pedigree_ids,
+            matrix_name="D_A",
+            expected_kind="D_A",
+        )
+        genomic_matrix, genomic_ids, genomic_source = _matrix_parts_with_source(
+            genomic_dominance,
+            genomic_ids,
+            matrix_name="D_G",
+            expected_kind="D_G",
+        )
+        matrix, result_ids = build_hd_matrix(
+            pedigree_matrix,
+            pedigree_ids,
+            genomic_matrix,
+            genomic_ids,
+            tau=tau,
+            omega=omega,
+            use_float32=use_float32,
+            lambda_reg=lambda_reg,
+        )
+        return _finish(
+            matrix,
+            result_ids,
+            kind="H_D",
+            metadata={
+                "method": "Martini",
+                "definition_policy": matrix_definition_policy("H_D"),
+                "tau": float(tau),
+                "omega": float(omega),
+                "use_float32": bool(use_float32),
+                "lambda_reg": float(lambda_reg),
+                "sources": {"D_A": pedigree_source, "D_G": genomic_source},
+            },
+            output_path=output_path,
+        )
 
 
 _SOURCE_IDENTITY_METHODS = {
@@ -1402,6 +1463,7 @@ def build_h_inverse(
     additive_subset_inverse: Any | None = None,
     additive_subset_inverse_ids: Sequence[Any] | None = None,
     trust_provided_inverses: bool = False,
+    reverify_integrity: bool = True,
     output_path: PathInput | None = None,
 ) -> RelationshipMatrix:
     """Build canonical ``H^-1`` directly, without constructing and inverting H.
@@ -1412,31 +1474,33 @@ def build_h_inverse(
     There is deliberately no ``lambda_reg`` option: the direct identity is for
     the exact supplied component matrices, whereas the historical ridged H
     construction changes multiple target blocks.
+    ``reverify_integrity=False`` skips per-reuse dense re-hash passes.
     """
 
     if not isinstance(trust_provided_inverses, (bool, np.bool_)):
         raise TypeError("trust_provided_inverses 必须是布尔值")
-    return _direct_single_step_artifact(
-        base=additive,
-        genomic=genomic,
-        base_ids=additive_ids,
-        genomic_ids=genomic_ids,
-        base_kind="A",
-        genomic_kind="G",
-        result_kind="H_inverse",
-        tau=tau,
-        omega=omega,
-        symmetry_tol=symmetry_tol,
-        max_residual=max_residual,
-        base_inverse=additive_inverse,
-        base_inverse_ids=additive_inverse_ids,
-        genomic_inverse=genomic_inverse,
-        genomic_inverse_ids=genomic_inverse_ids,
-        base_subset_inverse=additive_subset_inverse,
-        base_subset_inverse_ids=additive_subset_inverse_ids,
-        trust_provided_inverses=bool(trust_provided_inverses),
-        output_path=output_path,
-    )
+    with _integrity_scope(_validate_reverify_integrity(reverify_integrity)):
+        return _direct_single_step_artifact(
+            base=additive,
+            genomic=genomic,
+            base_ids=additive_ids,
+            genomic_ids=genomic_ids,
+            base_kind="A",
+            genomic_kind="G",
+            result_kind="H_inverse",
+            tau=tau,
+            omega=omega,
+            symmetry_tol=symmetry_tol,
+            max_residual=max_residual,
+            base_inverse=additive_inverse,
+            base_inverse_ids=additive_inverse_ids,
+            genomic_inverse=genomic_inverse,
+            genomic_inverse_ids=genomic_inverse_ids,
+            base_subset_inverse=additive_subset_inverse,
+            base_subset_inverse_ids=additive_subset_inverse_ids,
+            trust_provided_inverses=bool(trust_provided_inverses),
+            output_path=output_path,
+        )
 
 
 def build_hd_inverse(
@@ -1456,33 +1520,35 @@ def build_hd_inverse(
     pedigree_subset_inverse: Any | None = None,
     pedigree_subset_inverse_ids: Sequence[Any] | None = None,
     trust_provided_inverses: bool = False,
+    reverify_integrity: bool = True,
     output_path: PathInput | None = None,
 ) -> RelationshipMatrix:
     """Build canonical ``H_D^-1`` directly from D_A and D_G components."""
 
     if not isinstance(trust_provided_inverses, (bool, np.bool_)):
         raise TypeError("trust_provided_inverses 必须是布尔值")
-    return _direct_single_step_artifact(
-        base=pedigree_dominance,
-        genomic=genomic_dominance,
-        base_ids=pedigree_ids,
-        genomic_ids=genomic_ids,
-        base_kind="D_A",
-        genomic_kind="D_G",
-        result_kind="H_D_inverse",
-        tau=tau,
-        omega=omega,
-        symmetry_tol=symmetry_tol,
-        max_residual=max_residual,
-        base_inverse=pedigree_inverse,
-        base_inverse_ids=pedigree_inverse_ids,
-        genomic_inverse=genomic_inverse,
-        genomic_inverse_ids=genomic_inverse_ids,
-        base_subset_inverse=pedigree_subset_inverse,
-        base_subset_inverse_ids=pedigree_subset_inverse_ids,
-        trust_provided_inverses=bool(trust_provided_inverses),
-        output_path=output_path,
-    )
+    with _integrity_scope(_validate_reverify_integrity(reverify_integrity)):
+        return _direct_single_step_artifact(
+            base=pedigree_dominance,
+            genomic=genomic_dominance,
+            base_ids=pedigree_ids,
+            genomic_ids=genomic_ids,
+            base_kind="D_A",
+            genomic_kind="D_G",
+            result_kind="H_D_inverse",
+            tau=tau,
+            omega=omega,
+            symmetry_tol=symmetry_tol,
+            max_residual=max_residual,
+            base_inverse=pedigree_inverse,
+            base_inverse_ids=pedigree_inverse_ids,
+            genomic_inverse=genomic_inverse,
+            genomic_inverse_ids=genomic_inverse_ids,
+            base_subset_inverse=pedigree_subset_inverse,
+            base_subset_inverse_ids=pedigree_subset_inverse_ids,
+            trust_provided_inverses=bool(trust_provided_inverses),
+            output_path=output_path,
+        )
 
 
 def invert_matrix(
@@ -1494,31 +1560,33 @@ def invert_matrix(
     fallback: str = "raise",
     symmetry_tol: float = 1e-10,
     max_residual: float = DEFAULT_MAX_INVERSE_RESIDUAL,
+    reverify_integrity: bool = True,
     output_path: PathInput | None = None,
 ) -> RelationshipMatrix:
     """Invert any labelled relationship matrix without discarding its IDs."""
 
     _validate_optional_output_path(output_path)
     residual_tolerance = _validated_max_inverse_residual(max_residual)
-    if isinstance(source, RelationshipMatrix):
-        if ids is not None:
-            raise ValueError("传入 RelationshipMatrix 时不能重复指定 IDs")
-        return source.inverse(
+    with _integrity_scope(_validate_reverify_integrity(reverify_integrity)):
+        if isinstance(source, RelationshipMatrix):
+            if ids is not None:
+                raise ValueError("传入 RelationshipMatrix 时不能重复指定 IDs")
+            return source.inverse(
+                lambda_reg=lambda_reg,
+                fallback=fallback,
+                symmetry_tol=symmetry_tol,
+                max_residual=residual_tolerance,
+                output_path=output_path,
+            )
+
+        matrix, normalized_ids = _matrix_parts(source, ids, matrix_name=kind)
+        return RelationshipMatrix(matrix, normalized_ids, kind=kind).inverse(
             lambda_reg=lambda_reg,
             fallback=fallback,
             symmetry_tol=symmetry_tol,
             max_residual=residual_tolerance,
             output_path=output_path,
         )
-
-    matrix, normalized_ids = _matrix_parts(source, ids, matrix_name=kind)
-    return RelationshipMatrix(matrix, normalized_ids, kind=kind).inverse(
-        lambda_reg=lambda_reg,
-        fallback=fallback,
-        symmetry_tol=symmetry_tol,
-        max_residual=residual_tolerance,
-        output_path=output_path,
-    )
 
 
 __all__ = [

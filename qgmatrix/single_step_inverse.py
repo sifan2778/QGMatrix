@@ -53,6 +53,7 @@ ComponentInverseMethod = Literal[
 ]
 ComponentInverseSource = Literal["computed", "provided", "unused"]
 _METRIC_BLOCK_SIZE = 512
+_SCATTER_SLAB_ROWS = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,35 +520,46 @@ def _assemble_aligned(
             and base_subset_inverse.flags.writeable
             else np.array(base_subset_inverse, dtype=work_dtype, copy=True)
         )
-    scaled_subset_row = np.empty(correction.shape[1], dtype=work_dtype)
     try:
         with np.errstate(over="raise", invalid="raise"):
             if tau != 0.0:
                 correction *= tau
             else:
                 correction *= -omega
-            # Keep the second scaled component to one row instead of another
-            # n_genotyped**2 dense temporary.
+            # Slab-wise subtraction keeps the temporary bounded at
+            # _SCATTER_SLAB_ROWS x m instead of either one dense m x m
+            # temporary or one interpreter dispatch per row.
             if tau != 0.0 and omega != 0.0:
                 if base_subset_inverse is None:
                     raise RuntimeError(
                         "internal error: base-subset inverse is required"
                     )
-                for row in range(correction.shape[0]):
-                    np.multiply(base_subset_inverse[row], omega, out=scaled_subset_row)
-                    np.subtract(correction[row], scaled_subset_row, out=correction[row])
+                for slab_start in range(0, correction.shape[0], _SCATTER_SLAB_ROWS):
+                    slab_stop = min(
+                        slab_start + _SCATTER_SLAB_ROWS, correction.shape[0]
+                    )
+                    correction[slab_start:slab_stop] -= (
+                        omega * base_subset_inverse[slab_start:slab_stop]
+                    )
     except FloatingPointError as exc:
         raise ValueError("tau/omega 对当前逆矩阵数值尺度过大") from exc
     _symmetrize_in_place(correction)
     correction_frobenius, correction_max = _matrix_magnitude_metrics(correction)
 
-    # Row-wise indexed writes avoid the extra n_genotyped**2 temporary created
-    # by ``result[np.ix_(indices, indices)] += correction``.
+    # Slab-wise indexed writes bound the gather/scatter temporary at
+    # _SCATTER_SLAB_ROWS x m while removing the previous one-dispatch-per-row
+    # loop over ``result[base_row, target_columns] += correction[local_row]``.
     target_columns = np.asarray(base_indices, dtype=np.intp)
     try:
         with np.errstate(over="raise", invalid="raise"):
-            for local_row, base_row in enumerate(base_indices):
-                result[base_row, target_columns] += correction[local_row]
+            for slab_start in range(0, len(base_indices), _SCATTER_SLAB_ROWS):
+                slab_stop = min(slab_start + _SCATTER_SLAB_ROWS, len(base_indices))
+                slab_rows = np.asarray(
+                    base_indices[slab_start:slab_stop], dtype=np.intp
+                )
+                result[np.ix_(slab_rows, target_columns)] += correction[
+                    slab_start:slab_stop
+                ]
     except FloatingPointError as exc:
         raise ValueError("single-step 逆修正超出浮点数值范围") from exc
     _symmetrize_in_place(result)

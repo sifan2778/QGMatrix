@@ -13,6 +13,7 @@ from typing import Literal
 
 import numpy as np
 import scipy.linalg
+from scipy.linalg.blas import dsyrk
 
 from ._branding import PRODUCT_NAME
 
@@ -112,6 +113,41 @@ def require_inverse_quality(
         "a reviewed threshold around 1e-6; the strict default is not relaxed "
         "automatically."
     )
+
+
+def _gram_accumulate_upper(accumulator: np.ndarray, block: np.ndarray) -> None:
+    """Accumulate ``block @ block.T`` into an F-order upper triangle in place.
+
+    ``dsyrk`` evaluates one symmetric rank-k update at half the flops and
+    memory traffic of the general ``np.dot(block, block.T)`` gemm, touching
+    only the stored upper triangle.  Passing the C-order block as its
+    Fortran-order transpose view (``trans=1``) avoids any buffer copy.
+    Accumulation order matches the previous per-block gemm loop, so results
+    agree to the usual floating-point reduction tolerance.
+    """
+
+    if (
+        block.shape[0] != accumulator.shape[0]
+        or accumulator.shape[0] != accumulator.shape[1]
+    ):
+        raise ValueError("gram 累积器必须是 n x n，块必须是 n x b")
+    contiguous = np.ascontiguousarray(block, dtype=np.float64)
+    dsyrk(
+        alpha=1.0,
+        a=contiguous.T,
+        trans=1,
+        beta=1.0,
+        c=accumulator,
+        lower=0,
+        overwrite_c=1,
+    )
+
+
+def _mirror_upper_triangle(upper: np.ndarray) -> np.ndarray:
+    """Return the full symmetric C-order matrix stored in one triangle."""
+
+    triangular = np.triu(np.asarray(upper))
+    return triangular + np.triu(triangular, 1).T
 
 
 # Dense Cholesky/pseudo-inverse kernels.  Current guarantees are exercised by
@@ -453,12 +489,125 @@ def _inverse_residuals_from_input(
     return float(np.sqrt(squared_frobenius)), residual_max
 
 
+ResidualCheck = Literal["auto", "full", "sampled"]
+_RESIDUAL_SAMPLE_COLUMNS = 256
+_SAMPLED_RESIDUAL_DIMENSION = 4096
+
+
+def _validated_residual_check(residual_check: str, size: int) -> bool:
+    """Validate a residual-check mode and decide whether sampling applies."""
+
+    if residual_check not in ("auto", "full", "sampled"):
+        raise ValueError("residual_check must be 'auto', 'full', or 'sampled'")
+    if residual_check == "full":
+        return False
+    if residual_check == "sampled":
+        return size > _RESIDUAL_SAMPLE_COLUMNS
+    # auto: the exact identity-residual sweep costs another dense n-by-n pass
+    # per inverse; switch to the deterministic column sample once the exact
+    # check rivals the factorization itself in cost.
+    return size > _SAMPLED_RESIDUAL_DIMENSION
+
+
+def _deterministic_column_sample(size: int) -> np.ndarray:
+    """Return the fixed-seed column sample used by sampled residual checks."""
+
+    sample_size = min(_RESIDUAL_SAMPLE_COLUMNS, size)
+    rng = np.random.default_rng(0)
+    return np.sort(rng.choice(size, size=sample_size, replace=False))
+
+
+def _accumulate_sampled_block(
+    block: np.ndarray,
+    sample: np.ndarray,
+    row_start: int,
+    row_stop: int,
+    squared_frobenius: float,
+    maximum: float,
+) -> tuple[float, float]:
+    """Fold one row stripe of a sampled residual into running diagnostics."""
+
+    local = (sample >= row_start) & (sample < row_stop)
+    block[sample[local] - row_start, np.flatnonzero(local)] -= 1.0
+    if not np.all(np.isfinite(block)):
+        raise FloatingPointError(
+            "inverse residual computation produced non-finite values"
+        )
+    squared_frobenius += float(np.sum(np.square(block), dtype=np.float64))
+    maximum = max(maximum, float(np.max(np.abs(block), initial=0.0)))
+    return squared_frobenius, maximum
+
+
+def _sampled_inverse_residuals(
+    target: np.ndarray,
+    inverse: np.ndarray,
+    sample: np.ndarray,
+) -> tuple[float, float]:
+    """Estimate identity residuals from a deterministic column sample.
+
+    ``residual_frobenius`` is the unbiased ``n / k`` scaled estimate of the
+    full Frobenius norm; ``residual_max`` is the maximum over sampled columns
+    only and therefore a lower bound of the true maximum.
+    """
+
+    size = target.shape[0]
+    inverse_columns = inverse[:, sample]
+    squared_frobenius = 0.0
+    maximum = 0.0
+    for row_start in range(0, size, _VALIDATION_BLOCK_SIZE):
+        row_stop = min(row_start + _VALIDATION_BLOCK_SIZE, size)
+        with np.errstate(over="ignore", invalid="ignore"):
+            block = target[row_start:row_stop, :] @ inverse_columns
+        squared_frobenius, maximum = _accumulate_sampled_block(
+            block, sample, row_start, row_stop, squared_frobenius, maximum
+        )
+    estimate_scale = size / len(sample)
+    return float(np.sqrt(squared_frobenius * estimate_scale)), maximum
+
+
+def _sampled_inverse_residuals_from_input(
+    source: np.ndarray,
+    inverse: np.ndarray,
+    regularization: float,
+    target_dtype: np.dtype,
+    sample: np.ndarray,
+) -> tuple[float, float]:
+    """Sampled variant of :func:`_inverse_residuals_from_input`."""
+
+    size = source.shape[0]
+    inverse_columns = inverse[:, sample]
+    squared_frobenius = 0.0
+    maximum = 0.0
+    for row_start in range(0, size, _VALIDATION_BLOCK_SIZE):
+        row_stop = min(row_start + _VALIDATION_BLOCK_SIZE, size)
+        source_rows = np.asarray(source[row_start:row_stop, :], dtype=target_dtype)
+        source_columns = np.asarray(
+            source[:, row_start:row_stop].T,
+            dtype=target_dtype,
+        )
+        target_rows = source_rows * 0.5 + source_columns * 0.5
+        del source_rows, source_columns
+        if regularization > 0:
+            local_diagonal = np.arange(row_stop - row_start)
+            global_diagonal = np.arange(row_start, row_stop)
+            target_rows[local_diagonal, global_diagonal] += regularization
+        with np.errstate(over="ignore", invalid="ignore"):
+            block = target_rows @ inverse_columns
+        del target_rows
+        squared_frobenius, maximum = _accumulate_sampled_block(
+            block, sample, row_start, row_stop, squared_frobenius, maximum
+        )
+    estimate_scale = size / len(sample)
+    return float(np.sqrt(squared_frobenius * estimate_scale)), maximum
+
+
 def invert_spd(
     mat: np.ndarray,
     lambda_reg: float = 0.0,
     *,
     fallback: FallbackStrategy = "raise",
     symmetry_tol: float = 1e-10,
+    residual_check: ResidualCheck = "auto",
 ) -> InverseResult:
     """Invert a real symmetric positive-definite matrix with explicit policy.
 
@@ -477,6 +626,13 @@ def invert_spd(
         Action when Cholesky factorization fails.
     symmetry_tol : float, default 1e-10
         Maximum absolute asymmetry accepted before the input is rejected.
+    residual_check : {"auto", "full", "sampled"}, default "auto"
+        Identity-residual diagnostic mode.  ``"full"`` always measures the
+        exact dense residual (an additional n-cubic sweep).  ``"sampled"``
+        estimates it from 256 fixed-seed columns: the Frobenius value is an
+        unbiased scaled estimate and the reported maximum is a lower bound.
+        ``"auto"`` uses the exact sweep up to dimension 4096 and the sample
+        beyond it.
     """
     if fallback not in ("raise", "pinv"):
         raise ValueError("fallback must be either 'raise' or 'pinv'")
@@ -513,15 +669,34 @@ def invert_spd(
         inverse, rank = _pseudo_inverse(target, report_rank=True)
         method = "pinv"
     assert rank is not None
+    use_sampled = _validated_residual_check(residual_check, source.shape[0])
+    if use_sampled:
+        sample = _deterministic_column_sample(source.shape[0])
     if method == "cholesky":
-        residual_frobenius, residual_max = _inverse_residuals_from_input(
-            source,
-            inverse,
-            regularization,
-            target_dtype,
-        )
+        if use_sampled:
+            residual_frobenius, residual_max = _sampled_inverse_residuals_from_input(
+                source,
+                inverse,
+                regularization,
+                target_dtype,
+                sample,
+            )
+        else:
+            residual_frobenius, residual_max = _inverse_residuals_from_input(
+                source,
+                inverse,
+                regularization,
+                target_dtype,
+            )
     else:
-        residual_frobenius, residual_max = _inverse_residuals(target, inverse)
+        if use_sampled:
+            residual_frobenius, residual_max = _sampled_inverse_residuals(
+                target,
+                inverse,
+                sample,
+            )
+        else:
+            residual_frobenius, residual_max = _inverse_residuals(target, inverse)
     return InverseResult(
         inverse=inverse,
         method=method,

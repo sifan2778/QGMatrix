@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from . import _accel
 from ._logging import log
 
 _PEDIGREE_COLUMNS = ("ID", "Sire", "Dam")
@@ -189,20 +190,26 @@ def renumber_pedigree(ped: pd.DataFrame) -> pd.DataFrame:
     return ped
 
 
-def build_a_matrix_tabular(ped: pd.DataFrame) -> tuple[np.ndarray, list[Any]]:
-    """Build the numerator relationship matrix with the tabular method."""
+def _tabular_recurrence(
+    matrix: np.ndarray,
+    sires: np.ndarray,
+    dams: np.ndarray,
+    *,
+    progress_name: str = "A",
+) -> np.ndarray:
+    """Fill ``matrix`` in place with the tabular recurrence for ordered parents.
 
-    ped = _validate_matrix_order(ped)
-    n_individuals = len(ped)
-    id_map = {individual_id: index for index, individual_id in enumerate(ped["ID"])}
-    id_map["0"] = -1
-    sires = ped["Sire"].map(id_map).values
-    dams = ped["Dam"].map(id_map).values
+    The native C kernel (fused contiguous row fill plus strided mirror
+    write) is used when available; the NumPy reference loop below remains
+    the portable fallback and the correctness baseline.
+    """
 
-    log(f"开始构建 A 矩阵 (大小: {n_individuals}x{n_individuals})...")
-    matrix = np.zeros((n_individuals, n_individuals), dtype=np.float64)
+    n_individuals = matrix.shape[0]
+    if _accel.tabular_a(sires, dams, out=matrix):
+        log(f"{progress_name} 递推完成 (native 内核)")
+        return matrix
+
     check_points = set(np.linspace(0, n_individuals, 11).astype(int))
-
     for index in range(n_individuals):
         sire = sires[index]
         dam = dams[index]
@@ -223,6 +230,22 @@ def build_a_matrix_tabular(ped: pd.DataFrame) -> tuple[np.ndarray, list[Any]]:
         if (index + 1) in check_points:
             log(f"进度: {index + 1}/{n_individuals}")
 
+    return matrix
+
+
+def build_a_matrix_tabular(ped: pd.DataFrame) -> tuple[np.ndarray, list[Any]]:
+    """Build the numerator relationship matrix with the tabular method."""
+
+    ped = _validate_matrix_order(ped)
+    n_individuals = len(ped)
+    id_map = {individual_id: index for index, individual_id in enumerate(ped["ID"])}
+    id_map["0"] = -1
+    sires = ped["Sire"].map(id_map).values
+    dams = ped["Dam"].map(id_map).values
+
+    log(f"开始构建 A 矩阵 (大小: {n_individuals}x{n_individuals})...")
+    matrix = np.zeros((n_individuals, n_individuals), dtype=np.float64)
+    _tabular_recurrence(matrix, sires, dams)
     return matrix, ped["ID"].tolist()
 
 
@@ -241,22 +264,11 @@ def build_d_matrix_from_pedigree(
     sires = np.array([id_map.get(sire, -1) for sire in pedigree_df["Sire"]])
     dams = np.array([id_map.get(dam, -1) for dam in pedigree_df["Dam"]])
 
+    # The dominance kernel reads the same tabular additive matrix as
+    # ``build_a_matrix_tabular``; share the single recurrence implementation
+    # instead of duplicating the loop here.
     additive = np.zeros((n_individuals, n_individuals))
-    for index in range(n_individuals):
-        sire, dam = sires[index], dams[index]
-        if sire == -1 and dam == -1:
-            additive[index, index] = 1.0
-        elif sire != -1 and dam != -1:
-            additive[index, index] = 1.0 + 0.5 * additive[sire, dam]
-        else:
-            additive[index, index] = 1.0
-
-        if index > 0:
-            sire_values = additive[sire, :index] if sire != -1 else np.zeros(index)
-            dam_values = additive[dam, :index] if dam != -1 else np.zeros(index)
-            row_values = 0.5 * (sire_values + dam_values)
-            additive[index, :index] = row_values
-            additive[:index, index] = row_values
+    _tabular_recurrence(additive, sires, dams, progress_name="D_A 内的 A")
 
     extended = np.zeros((n_individuals + 1, n_individuals + 1))
     extended[:n_individuals, :n_individuals] = additive

@@ -21,6 +21,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from . import _accel
 from .linalg import (
     DEFAULT_MAX_INVERSE_RESIDUAL,
     _validated_max_inverse_residual,
@@ -97,22 +98,26 @@ def _mendelian_variances(
     additive relationship matrix.
     """
 
-    variances = np.empty(len(ids), dtype=np.float64)
-    for index, (sire, dam) in enumerate(zip(sires, dams, strict=True)):
-        if sire == -1 and dam == -1:
-            value = 1.0
-        elif sire == -1 or dam == -1:
-            parent = dam if sire == -1 else sire
-            value = 0.75 - 0.25 * inbreeding[parent]
-        else:
-            value = 0.5 - 0.25 * (inbreeding[sire] + inbreeding[dam])
-        if not np.isfinite(value) or value <= 0.0:
-            raise ValueError(
-                "Henderson A inverse requires every Mendelian-sampling "
-                f"variance to be finite and positive; individual {ids[index]!r} "
-                f"has d={float(value)!r}"
-            )
-        variances[index] = value
+    variances = np.ones(len(ids), dtype=np.float64)
+    known_sire = sires != -1
+    known_dam = dams != -1
+    both_known = known_sire & known_dam
+    single_known = known_sire ^ known_dam
+    if single_known.any():
+        single_parent = np.where(known_sire, sires, dams)
+        variances[single_known] = 0.75 - 0.25 * inbreeding[single_parent[single_known]]
+    if both_known.any():
+        variances[both_known] = 0.5 - 0.25 * (
+            inbreeding[sires[both_known]] + inbreeding[dams[both_known]]
+        )
+    invalid = ~np.isfinite(variances) | (variances <= 0.0)
+    if invalid.any():
+        index = int(np.flatnonzero(invalid)[0])
+        raise ValueError(
+            "Henderson A inverse requires every Mendelian-sampling "
+            f"variance to be finite and positive; individual {ids[index]!r} "
+            f"has d={float(variances[index])!r}"
+        )
     return variances
 
 
@@ -123,6 +128,9 @@ def _accumulate_inverse(
     variances: np.ndarray,
 ) -> None:
     """Fill ``inverse`` with ``(I-P)' D^-1 (I-P)`` in place."""
+
+    if _accel.henderson_inverse(sires, dams, variances, out=inverse):
+        return
 
     inverse.fill(0.0)
     for individual, (sire, dam, variance) in enumerate(
@@ -154,6 +162,10 @@ def _apply_additive_operator(
     variances: np.ndarray,
 ) -> np.ndarray:
     """Apply ``A = T D T'`` using pedigree recurrences in quadratic work."""
+
+    native_result = _accel.tdt_operator(values, sires, dams, variances)
+    if native_result is not None:
+        return native_result
 
     result = np.array(values, dtype=np.float64, copy=True, order="C")
 

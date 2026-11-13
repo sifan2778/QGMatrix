@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Final, Mapping, Sequence
@@ -17,6 +20,40 @@ _MATRIX_ROW_BLOCK_SIZE = 256
 _FILE_CHUNK_SIZE = 4 * 1024 * 1024
 GenotypeSourceState = tuple[tuple[str, int, int, int, int, int], ...]
 GenotypeSourceCapture = tuple[str | None, GenotypeSourceState | None]
+
+# Integrity policy.  Every artifact still computes its initial fingerprint
+# seal and every genotype source its initial content hash; the flag below
+# only controls the per-reuse re-verification passes (dense matrix re-hash
+# and full-file re-hash), which cost more than the numerical work they
+# guard at large n.  Relaxed mode is always an explicit opt-in.
+_INTEGRITY_REVERIFY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "qgmatrix_integrity_reverify", default=True
+)
+
+
+def integrity_reverify_enabled() -> bool:
+    """Return whether per-reuse integrity re-verification passes are active."""
+
+    return _INTEGRITY_REVERIFY.get()
+
+
+@contextlib.contextmanager
+def relaxed_integrity_checks() -> Iterator[None]:
+    """Skip per-reuse re-verification passes inside this context.
+
+    Initial captures, constructor fingerprint seals, and cheap structural
+    checks (metadata/kind/provenance consistency, file identity by stat
+    state) still run.  Only the O(n^2) dense re-hash and the full genotype
+    file re-hash are skipped.  Use this for in-process pipelines whose
+    artifacts nobody else can have mutated between construction and use.
+    """
+
+    token = _INTEGRITY_REVERIFY.set(False)
+    try:
+        yield
+    finally:
+        _INTEGRITY_REVERIFY.reset(token)
+
 
 _SHA256_FINGERPRINT = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -390,6 +427,18 @@ def verify_genotype_source_unchanged(
             raise RuntimeError(
                 "基因型源文件在初始检查后才变为完整可用；请重新运行以建立稳定来源"
             )
+        return
+    if not integrity_reverify_enabled():
+        # Relaxed mode: verify file identity by stat state only.  A same-size
+        # in-place replacement is no longer detected here; this trade-off is
+        # taken explicitly by callers wrapping their pipeline in
+        # relaxed_integrity_checks().
+        try:
+            current_state = _genotype_source_state(_genotype_source_paths(source))
+        except OSError as exc:
+            raise RuntimeError("基因型源文件在矩阵构建期间消失或不可访问") from exc
+        if current_state != expected_state:
+            raise RuntimeError("基因型源文件在矩阵构建期间发生变化；结果已拒绝")
         return
     try:
         current_fingerprint, current_state = capture_genotype_source(source)

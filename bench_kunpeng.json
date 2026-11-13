@@ -1,0 +1,64 @@
+{
+  "platform": {
+    "python": "3.13.9",
+    "platform": "Linux-5.4.0-26-generic-aarch64-with-glibc2.31",
+    "machine": "aarch64",
+    "processor": "aarch64",
+    "numpy": "1.26.4",
+    "native_available": true,
+    "native_kernels": [
+      "tabular_a",
+      "henderson_inverse",
+      "tdt_operator",
+      "fullsib_expand"
+    ]
+  },
+  "stages": {
+    "A_tabular_n10000": {
+      "fallback_seconds": 8.201540660113096,
+      "native_seconds": 6.989923536777496,
+      "mode": "compared",
+      "n": 10000,
+      "speedup": 1.1733376791549541
+    },
+    "A_inverse_henderson_n10000": {
+      "fallback_seconds": 23.97709881514311,
+      "native_seconds": 16.83586483821273,
+      "mode": "compared",
+      "n": 10000,
+      "residual_frobenius": 2.7488997112143747e-15,
+      "speedup": 1.4241679323013907
+    },
+    "DA_inverse_fullsib_n10000": {
+      "fallback_seconds": 133.41262213513255,
+      "native_seconds": 108.83550154417753,
+      "mode": "compared",
+      "n": 10000,
+      "method": "full_sib",
+      "speedup": 1.2258189675450606
+    },
+    "A_tabular_n30000": {
+      "fallback_seconds": 86.83064775168896,
+      "native_seconds": 53.59052876383066,
+      "mode": "compared",
+      "n": 30000,
+      "speedup": 1.6202610751303639
+    },
+    "A_inverse_henderson_n30000": {
+      "fallback_seconds": 229.1809085831046,
+      "native_seconds": 147.21660502627492,
+      "mode": "compared",
+      "n": 30000,
+      "residual_frobenius": 3.731202888764903e-15,
+      "speedup": 1.5567599085864048
+    },
+    "DA_inverse_fullsib_n30000": {
+      "fallback_seconds": 3494.7295900657773,
+      "native_seconds": 3379.5323786363006,
+      "mode": "compared",
+      "n": 30000,
+      "method": "full_sib",
+      "speedup": 1.034086731098567
+    }
+  }
+}

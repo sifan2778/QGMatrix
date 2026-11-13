@@ -702,7 +702,36 @@ float64 单个 n×n 矩阵需要约 `8*n*n` 字节：10,000×10,000 约 0.8 GB�
 
 数据主要在 HET01 时可选择 het01；高内存 CPU 任务按集群规则考虑 hom02。目录中的旧 `.sbatch` 使用已不存在的 `debug` 分区、个人环境及固定路径，不能直接作为当前可运行模板。
 
-## 8. 历史基准测试与报告工作流（当前快照未包含）
+## 8. 性能：原生内核与跨架构运行（x86-64 / aarch64）
+
+### 8.1 可选原生内核（C99 + OpenMP，带回退）
+
+真正串行密集的计算区（tabular A 逐行递推、Henderson A⁻¹ 组装、`T D T'` 前后向传播、全同胞压缩展开与残差）有可选 C 内核实现。内核与纯 NumPy 参考实现**逐元素等价**（`tests/test_native_kernels.py` 在内核可用时自动进行双向对比），未编译时透明回退到参考实现，因此 wheel 保持纯 Python、CI 不变。
+
+```bash
+# 在目标机器上编译（同一份 C 源码，x86-64 与 aarch64/Kunpeng 通用）
+bash scripts/build_native.sh          # 需 gcc + Python 开发头文件
+python -c "from qgmatrix import _accel; print(_accel.native_status())"
+```
+
+内核不含任何手写 SIMD intrinsics，依赖 `-march=native` 自动向量化；跨架构差异由编译器与 BLAS 后端吸收。**一份算法同时适配 x86 与 ARM，无需维护架构分支**；只有将来引入显式 AVX-512/NEON intrinsics 时才需要 `#ifdef` 编译期分发，仍可保持单分支。
+
+### 8.2 大矩阵诊断分级（默认语义不变）
+
+- `invert_spd(..., residual_check="auto")`：n ≤ 4096 走全量恒等残差扫描；超过后用固定种子 256 列采样估计（Frobenius 为无偏估计，max 为下界）。`"full"`/`"sampled"` 可强制指定。Woodbury 路径的算子残差在 n·q 超过 2²² 后同样采样。
+- `build_h/build_h_inverse/.../invert_matrix(..., reverify_integrity=False)` 或 `provenance.relaxed_integrity_checks()`：跳过每次复用的 O(n²) artifact 重哈希与全基因型文件重哈希（初始指纹与结构一致性检查保留）。单次 H⁻¹ 组装内含最多 5 遍 n² 重哈希，大 n 时该项成本超过数值计算本身。
+- `pipeline` 的 G 与 D_G 阶段共享一次标记统计解码（同一 BED 从 4 遍解码降为 2 遍）。
+
+### 8.3 基准脚本与线程建议
+
+```bash
+python benchmark/bench_kernels.py --pedigree-sizes 10000 50000 --family-size 4 \
+  --genotype-sizes 5000 20000 --single-step --compare --output bench.json
+```
+
+`--compare` 同时测量 NumPy 回退与原生内核并输出加速比。BLAS 阶段（G/D_G 的 dsyrk、Cholesky）受 `OPENBLAS_NUM_THREADS` 影响；鲲鹏 920 实测 32 线程附近最优（见 `docs/performance-2026-11.md`）。2026-11 双平台（HET01 x86-64、鲲鹏 aarch64）实测数据与复现命令见该文档。
+
+## 9. 历史基准测试与报告工作流（当前快照未包含）
 
 当前 Git 快照不包含下图提到的 `run_benchmark.py`、R 数据生成器、报告脚本、数据或历史 Slurm 脚本，因此这条工作流现在不能从本仓库复现。下图只保留为旧实验设计线索，不能视为可运行交付物。
 
@@ -719,9 +748,9 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 
 旧实验设计包含十组数据：固定 20k SNP、个体数 1k/3k/5k/8k/10k；固定 5k 个体、SNP 数 5k/10k/20k/50k/100k。其模拟器据文档为单代基础群，不能覆盖复杂亲缘或近交。重建基准前必须先统一 Python/R 的样本、ID、marker QC、频率、正则化、线程数、计时边界和逐元素正确性门槛；历史加速倍数不作为发布承诺。
 
-## 9. 验证记录与已知限制
+## 10. 验证记录与已知限制
 
-### 9.1 验证记录
+### 10.1 验证记录
 
 - 原 README 记录：2026-07-09 使用 6,473 个系谱个体和 3,534 个基因型个体验证。本次交接保留这项历史描述，但当前目录未包含完整的历史 stage3 验证脚本，尚不能独立复现该结论。
 - 2026-09-07：在 HET01 的 Slurm 作业 5469 中进行 16 项补充检查。原求逆自检通过，Cholesky 残差 Frobenius 范数约 `1.36e-11`；PCG/CG 对参考解的相对误差约 `5.50e-13` / `6.28e-13`。
@@ -755,7 +784,7 @@ benchmark_data/<数据集>/<N>_Simer_Data_plink/replication1/
 
 后续顺序：**数值变换分层与外部频率 → 稀疏/因子化产物与软件适配 → CG/PCG 状态 → 同口径性能基准 → 稳定版发布**。BLAS 负责的矩阵乘法和 LAPACK 分解继续复用 NumPy/SciPy；优化重点是算法路径、问题维度、内存副本、稀疏表示和 I/O，而不是重写成熟内核。
 
-## 10. 团队仓库交接范围
+## 11. 团队仓库交接范围
 
 当前已纳入核心模块、README、依赖声明、小型回归测试、Linux 多版本 CI 和 wheel 外部烟测。CSV/NPY/NPZ 是通用数值交换格式，并不等于 BLUPF90、HIBLUP 或 ASReml 的专用适配器。下一步应补充稳定的合成 PLINK fixture、目标软件端到端测试、Windows/macOS CI、贡献指南、算法来源和许可证；许可证须由维护者选择，当前仍阻断正式开源发布。
 

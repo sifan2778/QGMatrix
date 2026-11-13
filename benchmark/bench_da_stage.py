@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Time the full-sib D_A^-1 stage at one size under one acceleration policy."""
+
 import argparse
 import json
 import sys
@@ -9,10 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from qgmatrix import (
-    _accel,  # noqa: E402
-    api,  # noqa: E402
-)
+from qgmatrix import _accel, api  # noqa: E402
 
 
 def main() -> int:

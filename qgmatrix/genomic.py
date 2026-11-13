@@ -424,21 +424,43 @@ def build_d_matrix_vitezica(
     return matrix, ids
 
 
+_CSV_MISSING_MARKER_TOKENS = {
+    "",
+    "NA",
+    "N/A",
+    "na",
+    "n/a",
+    "null",
+    "NULL",
+    "Null",
+    "NaN",
+    "nan",
+    "None",
+    "none",
+}
+
+
 def _build_d_matrix_from_csv(
     bed_file: str, bending_val: float
 ) -> tuple[np.ndarray, list[str], str]:
     log("检测到 CSV 格式基因型，切换到 CSV 读取模式...")
-    # Force only the ID column to text.  Numeric marker columns then avoid a
-    # second full string representation, while the converter preserves IDs
-    # such as ``001``, ``NA`` and ``null`` before missing-value inference.
-    frame = pd.read_csv(bed_file, converters={0: lambda value: value})
+    # Keep the whole file as literal text: pandas 3 applies NA inference
+    # before per-column converters, which used to turn text IDs such as
+    # ``NA`` and ``null`` into missing values.  Reading with
+    # ``keep_default_na=False`` keeps parsing identical across pandas
+    # versions; marker columns are converted numerically below.
+    frame = pd.read_csv(bed_file, dtype={0: str}, keep_default_na=False)
     if frame.shape[1] < 2:
         raise ValueError("基因型 CSV 必须包含一个 ID 列和至少一个 SNP 列。")
     ids = normalize_ids(frame.iloc[:, 0].tolist(), matrix_name="D_G")
-    try:
-        markers = frame.iloc[:, 1:].to_numpy(dtype=np.float64)
-    except (TypeError, ValueError) as error:
-        raise ValueError("基因型列必须只包含 0、1、2 或缺失值。") from error
+    marker_frame = frame.iloc[:, 1:]
+    converted = marker_frame.apply(pd.to_numeric, errors="coerce")
+    # A coerced NaN is a legal missing marker only for recognized tokens;
+    # anything else must keep raising the genotype-format error.
+    unrecognized = converted.isna() & ~marker_frame.isin(_CSV_MISSING_MARKER_TOKENS)
+    if unrecognized.any():
+        raise ValueError("基因型列必须只包含 0、1、2 或缺失值。")
+    markers = converted.to_numpy(dtype=np.float64)
     _validate_genotypes(markers)
     num_individuals, _ = markers.shape
     observed_counts = np.sum(~np.isnan(markers), axis=0)

@@ -729,7 +729,13 @@ python benchmark/bench_kernels.py --pedigree-sizes 10000 50000 --family-size 4 \
   --genotype-sizes 5000 20000 --single-step --compare --output bench.json
 ```
 
-`--compare` 同时测量 NumPy 回退与原生内核并输出加速比。BLAS 阶段（G/D_G 的 dsyrk、Cholesky）受 `OPENBLAS_NUM_THREADS` 影响；鲲鹏 920 实测 32 线程附近最优（见 `docs/performance-2026-11.md`）。2026-11 双平台（HET01 x86-64、鲲鹏 aarch64）实测数据与复现命令见该文档。
+`--compare` 同时测量 NumPy 回退与原生内核并输出加速比。BLAS 阶段（G/D_G 的 dsyrk、Cholesky）受 `OPENBLAS_NUM_THREADS` 影响；鲲鹏 920 实测 32 线程附近最优（见 `docs/performance-2026-11.md`）。2026-11 双平台（HET04 x86-64、鲲鹏 aarch64）实测数据与复现命令见该文档。
+
+**鲲鹏平台跑大矩阵（n ≥ 2×10⁴）前**：先检查透明大页
+（`cat /sys/kernel/mm/transparent_hugepage/enabled`，期望 `[always]`）。
+默认 `madvise` 会让稠密矩阵的跨步写多吃约 30% 时间；有免密 sudo 授权可
+临时启用并在测后恢复（完整命令与注意事项见 `docs/performance-2026-11.md`
+的"鲲鹏平台大矩阵任务使用前须知"），无权限则联系平台管理员。
 
 ## 9. 历史基准测试与报告工作流（当前快照未包含）
 

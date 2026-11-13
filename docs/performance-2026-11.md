@@ -64,14 +64,34 @@ D_A⁻¹ 全同胞 832 s —— 外推原生路径约 12/165/110 s 量级（未�
 - **D_A⁻¹ 全同胞在 30k 处两版同陷 ~3300 s**：k≈6000 类 → 1800 万类块对，
   每对都是对 7.2 GB 输出矩阵的随机跨步小块写。此时瓶颈是内存子系统而非
   CPU——进程观测到 9.5×10⁷ 次次级缺页（4 KB 页 × 92 万页的输出矩阵），
-  C 标量写与 NumPy fancy-index 落到同一吞吐。x86 节点同规模仅 24 s（原生），
-  推测其透明大页（THP, 2 MB 页）开启而鲲鹏未开。**后续优化方向**：
-  ① 在鲲鹏上启用 THP 复测（`/sys/kernel/mm/transparent_hugepage/enabled`，
-  需管理员）；② 将展开内核从"按类对写块"改为"按目标行填充"（每行顺序扫
-  一遍列、按类游标推进），把随机跨步写变为行顺序写——该项在两架构上都会
-  进一步放大内核收益。
+  C 标量写与 NumPy fancy-index 落到同一吞吐。x86 节点同规模仅 24 s（原生）。
+- **THP（透明大页）验证（2026-11-13，经账号授权的免密 sudo）**：鲲鹏默认
+  `madvise`，普通大矩阵分配不走大页；临时切到 `always` 后重测原生
+  D_A⁻¹ 30k：3379 s → **2379 s（-30%）**，测后已恢复 `madvise`。有帮助但
+  远未达到 x86 水平——证实根本瓶颈是"按类对随机跨步写"的访存模式。
+  **后续优化方向**：把展开内核从"按类对写块"改为"按目标行填充"（每行顺序
+  扫一遍列、按类游标推进），把随机跨步写变为行顺序写——该项在两架构上
+  都会进一步放大内核收益。单阶段复测工具：`benchmark/bench_da_stage.py`。
 - 共享服务器负载（同机他人作业占 580+ GB 内存与多数核）对绝对时间有显著
   影响；加速比为同机同窗对比，仍然有效。
+
+### 鲲鹏平台大矩阵任务使用前须知（THP 检查）
+
+任何鲲鹏机器上跑大矩阵（n ≥ 2×10⁴ 级稠密输出）之前，先检查透明大页状态：
+
+```bash
+cat /sys/kernel/mm/transparent_hugepage/enabled
+# 期望 [always]；若为 [madvise]/[never] 且有免密 sudo 授权，可临时启用：
+echo always | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+# ……运行大矩阵任务……
+# 共享机器务必测完恢复原值：
+echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+```
+
+说明：运行时修改即时生效但重启失效，只影响之后的新内存分配；永久生效需
+在内核启动参数加 `transparent_hugepage=always`（改 grub + 重启，影响全机
+其他用户，须由管理员评估后操作）。无 sudo 权限时，用 `benchmark/
+bench_da_stage.py` 类小阶段评估，或联系平台管理员。
 
 ## 线程甜点（鲲鹏，dsyrk 6000×2000 / Cholesky 6000）
 

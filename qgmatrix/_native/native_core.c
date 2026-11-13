@@ -502,7 +502,7 @@ native_compressed_residuals(PyObject *self, PyObject *args)
     PyObject *cm_obj, *cmi_obj, *sizes_obj, *roots_obj, *contrast_obj;
     double regularization;
     int class_count, isolated_count;
-    if (!PyArg_ParseTuple(args, "OOOOOddii",
+    if (!PyArg_ParseTuple(args, "OOOOOdii",
                           &cm_obj, &cmi_obj, &sizes_obj, &roots_obj,
                           &contrast_obj, &regularization, &class_count,
                           &isolated_count))

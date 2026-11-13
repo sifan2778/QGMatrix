@@ -148,10 +148,13 @@ def test_native_henderson_matches_reference(native_required, monkeypatch):
     sires, dams = _random_ordered_pedigree(rng, n)
     variances = _variances_for(rng, sires, dams, n)
 
-    reference = _with_reference_path(
+    # _accumulate_inverse fills its output in place and returns None, so the
+    # buffer must be created before entering the reference-path helper.
+    reference = np.zeros((n, n))
+    _with_reference_path(
         monkeypatch,
         _accumulate_inverse,
-        np.zeros((n, n)),
+        reference,
         sires,
         dams,
         variances,
@@ -180,6 +183,7 @@ class _FullSibPartitionStub:
 
     def __init__(self, member_indices):
         self.member_indices = tuple(tuple(indices) for indices in member_indices)
+        self.full_sib_class_count = len(self.member_indices)
 
 
 def _fullsib_problem(rng, class_member_counts):

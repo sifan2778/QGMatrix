@@ -457,7 +457,10 @@ def _build_d_matrix_from_csv(
     converted = marker_frame.apply(pd.to_numeric, errors="coerce")
     # A coerced NaN is a legal missing marker only for recognized tokens;
     # anything else must keep raising the genotype-format error.
-    unrecognized = converted.isna() & ~marker_frame.isin(_CSV_MISSING_MARKER_TOKENS)
+    unrecognized = (
+        converted.isna().to_numpy()
+        & ~marker_frame.isin(_CSV_MISSING_MARKER_TOKENS).to_numpy()
+    )
     if unrecognized.any():
         raise ValueError("基因型列必须只包含 0、1、2 或缺失值。")
     markers = converted.to_numpy(dtype=np.float64)

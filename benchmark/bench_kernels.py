@@ -98,7 +98,14 @@ def generate_plink(
         iid=[("family", str(index)) for index in range(individual_count)],
         sid=[f"m{index}" for index in range(marker_count)],
         val=dosage,
-        pos=np.arange(marker_count),
+        pos=np.stack(
+            [
+                np.zeros(marker_count, dtype=np.int64),
+                np.arange(marker_count, dtype=np.int64),
+                np.zeros(marker_count, dtype=np.float64),
+            ],
+            axis=1,
+        ),
     )
     prefix = f"bench_geno_{individual_count}_{marker_count}"
     Bed.write(prefix, data)

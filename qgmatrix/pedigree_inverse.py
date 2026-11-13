@@ -289,18 +289,13 @@ def _compressed_residuals(
     regularization: float,
     isolated_count: int,
 ) -> tuple[float, float]:
-    """Calculate full-matrix residuals in the exact orthogonal decomposition."""
+    """Calculate full-matrix residuals in the exact orthogonal decomposition.
 
-    native_result = _accel.compressed_residuals(
-        class_mean,
-        class_mean_inverse,
-        class_sizes,
-        contrast_eigenvalues,
-        regularization,
-        isolated_count,
-    )
-    if native_result is not None:
-        return native_result
+    The k-by-k products run through BLAS ``matmul``; the elementwise maximum
+    that this loop previously computed with a Python double loop is
+    vectorized below, which matters because realistic pedigrees produce
+    thousands of full-sib classes.
+    """
 
     class_count = len(class_sizes)
     mean_target = class_mean.copy()
@@ -322,25 +317,32 @@ def _compressed_residuals(
     )
     squared_frobenius += float(isolated_count * isolated_error * isolated_error)
 
-    residual_max = abs(isolated_error)
     roots = np.sqrt(class_sizes.astype(np.float64))
-    for row in range(class_count):
-        size = int(class_sizes[row])
-        for column in range(class_count):
-            if row != column:
-                value = abs(mean_residual[row, column] / (roots[row] * roots[column]))
-                residual_max = max(residual_max, value)
-                continue
-            mean_value = mean_residual[row, row] / size
-            if size == 1:
-                residual_max = max(residual_max, abs(mean_value))
-            else:
-                contrast = contrast_errors[row]
-                residual_max = max(
-                    residual_max,
-                    abs(mean_value + contrast * (1.0 - 1.0 / size)),
-                    abs(mean_value - contrast / size),
-                )
+    # Off-diagonal maxima over both triangles in one vectorized pass; the
+    # diagonal entries combine class means and within-class contrasts below.
+    scaled = np.abs(mean_residual) / (roots[:, None] * roots[None, :])
+    diagonal_positions = np.arange(class_count)
+    scaled[diagonal_positions, diagonal_positions] = 0.0
+    residual_max = max(float(np.max(scaled, initial=0.0)), abs(isolated_error))
+
+    diagonal_means = mean_residual[diagonal_positions, diagonal_positions] / class_sizes
+    single = ~repeated
+    if single.any():
+        residual_max = max(
+            residual_max,
+            float(np.max(np.abs(diagonal_means[single]), initial=0.0)),
+        )
+    repeated_means = diagonal_means[repeated]
+    repeated_contrasts = contrast_errors[repeated]
+    repeated_sizes = class_sizes[repeated]
+    within_a = np.abs(
+        repeated_means + repeated_contrasts * (1.0 - 1.0 / repeated_sizes)
+    )
+    within_b = np.abs(repeated_means - repeated_contrasts / repeated_sizes)
+    residual_max = max(
+        residual_max,
+        float(np.max(np.concatenate([within_a, within_b]), initial=0.0)),
+    )
     return float(np.sqrt(squared_frobenius)), float(residual_max)
 
 

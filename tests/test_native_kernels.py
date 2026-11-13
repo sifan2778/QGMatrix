@@ -229,23 +229,52 @@ def test_native_fullsib_expand_matches_reference(native_required, monkeypatch):
     np.testing.assert_array_equal(native, reference)
 
 
-def test_native_compressed_residuals_matches_reference(native_required, monkeypatch):
+def test_compressed_residuals_vectorized_matches_double_loop():
     rng = np.random.default_rng(41)
     _, class_mean, class_mean_inverse, class_sizes, contrasts = _fullsib_problem(
         rng, [2, 3, 1, 2]
     )
-    arguments = (class_mean, class_mean_inverse, class_sizes, contrasts)
-
-    reference = _with_reference_path(
-        monkeypatch,
-        _compressed_residuals,
-        *arguments,
-        0.01,
-        3,
+    result = _compressed_residuals(
+        class_mean, class_mean_inverse, class_sizes, contrasts, 0.01, 3
     )
-    native = _accel.compressed_residuals(*arguments, 0.01, 3)
-    assert native is not None
-    np.testing.assert_allclose(native, reference, rtol=1e-10, atol=1e-12)
+
+    # Re-derive both diagnostics with the historical explicit double loop.
+    class_count = len(class_sizes)
+    mean_target = class_mean.copy()
+    mean_target.flat[:: class_count + 1] += 0.01
+    mean_residual = mean_target @ class_mean_inverse
+    mean_residual.flat[:: class_count + 1] -= 1.0
+    contrast_errors = np.zeros(class_count)
+    repeated = class_sizes > 1
+    contrast_errors[repeated] = contrasts[repeated] * (1.0 / contrasts[repeated]) - 1.0
+    isolated_error = (1.0 + 0.01) * (1.0 / (1.0 + 0.01)) - 1.0
+    squared = float(np.sum(mean_residual**2))
+    squared += float(np.sum((class_sizes - 1.0) * contrast_errors**2))
+    squared += float(3 * isolated_error**2)
+    roots = np.sqrt(class_sizes)
+    loop_max = abs(isolated_error)
+    for row in range(class_count):
+        size = int(class_sizes[row])
+        for column in range(class_count):
+            if row != column:
+                loop_max = max(
+                    loop_max,
+                    abs(mean_residual[row, column] / (roots[row] * roots[column])),
+                )
+                continue
+            mean_value = mean_residual[row, row] / size
+            if size == 1:
+                loop_max = max(loop_max, abs(mean_value))
+            else:
+                contrast = contrast_errors[row]
+                loop_max = max(
+                    loop_max,
+                    abs(mean_value + contrast * (1.0 - 1.0 / size)),
+                    abs(mean_value - contrast / size),
+                )
+    np.testing.assert_allclose(
+        result, (np.sqrt(squared), loop_max), rtol=1e-12, atol=1e-14
+    )
 
 
 def test_gram_accumulate_matches_gemm():

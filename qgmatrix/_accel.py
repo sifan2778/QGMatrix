@@ -34,7 +34,6 @@ def native_status() -> dict[str, object]:
             "henderson_inverse",
             "tdt_operator",
             "fullsib_expand",
-            "compressed_residuals",
         ],
     }
 
@@ -167,41 +166,9 @@ def fullsib_expand(
     return True
 
 
-def compressed_residuals(
-    class_mean: np.ndarray,
-    class_mean_inverse: np.ndarray,
-    class_sizes: np.ndarray,
-    contrast_eigenvalues: np.ndarray,
-    regularization: float,
-    isolated_count: int,
-) -> tuple[float, float] | None:
-    """Return ``(frobenius, max)`` diagnostics; ``None`` when unavailable."""
-
-    if _native_core is None:
-        return None
-    class_count = class_mean.shape[0]
-    cm = np.ascontiguousarray(class_mean, dtype=np.float64)
-    cmi = np.ascontiguousarray(class_mean_inverse, dtype=np.float64)
-    sizes = _as_float64(class_sizes, "class_sizes")
-    roots = np.ascontiguousarray(np.sqrt(sizes), dtype=np.float64)
-    contrast = _as_float64(contrast_eigenvalues, "contrast_eigenvalues")
-    frobenius, residual_max = _native_core.compressed_residuals(
-        cm,
-        cmi,
-        sizes,
-        roots,
-        contrast,
-        float(regularization),
-        int(class_count),
-        int(isolated_count),
-    )
-    return float(frobenius), float(residual_max)
-
-
 __all__ = [
     "NATIVE_AVAILABLE",
     "NATIVE_BUILD_HINT",
-    "compressed_residuals",
     "fullsib_expand",
     "henderson_inverse",
     "native_status",

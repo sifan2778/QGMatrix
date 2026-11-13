@@ -1,0 +1,104 @@
+{
+  "platform": {
+    "python": "3.12.12",
+    "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "numpy": "2.3.5",
+    "native_available": true,
+    "native_kernels": [
+      "tabular_a",
+      "henderson_inverse",
+      "tdt_operator",
+      "fullsib_expand",
+      "compressed_residuals"
+    ]
+  },
+  "stages": {
+    "A_tabular_n10000": {
+      "fallback_seconds": 1.824752960819751,
+      "native_seconds": 1.3422574703581631,
+      "mode": "compared",
+      "n": 10000,
+      "speedup": 1.359465677127385
+    },
+    "A_inverse_henderson_n10000": {
+      "fallback_seconds": 5.222844230942428,
+      "native_seconds": 2.894728467799723,
+      "mode": "compared",
+      "n": 10000,
+      "residual_frobenius": 2.7488997112143747e-15,
+      "speedup": 1.8042604994009337
+    },
+    "DA_inverse_fullsib_n10000": {
+      "fallback_seconds": 23.359674212057143,
+      "native_seconds": 9.961526082828641,
+      "mode": "compared",
+      "n": 10000,
+      "method": "full_sib",
+      "speedup": 2.3449895144403428
+    },
+    "A_tabular_n30000": {
+      "fallback_seconds": 17.576193901710212,
+      "native_seconds": 17.064230542164296,
+      "mode": "compared",
+      "n": 30000,
+      "speedup": 1.030002135653342
+    },
+    "A_inverse_henderson_n30000": {
+      "fallback_seconds": 52.889156559016556,
+      "native_seconds": 36.301259038969874,
+      "mode": "compared",
+      "n": 30000,
+      "residual_frobenius": 3.731202888764903e-15,
+      "speedup": 1.4569510248181574
+    },
+    "DA_inverse_fullsib_n30000": {
+      "fallback_seconds": 207.2666384349577,
+      "native_seconds": 391.8833584720269,
+      "mode": "compared",
+      "n": 30000,
+      "method": "full_sib",
+      "speedup": 0.5288988010184992
+    },
+    "G_vanraden_n5000_m20000": {
+      "fallback_seconds": 5.208050454035401,
+      "native_seconds": 5.176391041371971,
+      "mode": "compared",
+      "n": 5000,
+      "markers": 20000,
+      "speedup": 1.0061161168873052
+    },
+    "D_G_vitezica_n5000_m20000": {
+      "fallback_seconds": 5.508555297739804,
+      "native_seconds": 5.611464906018227,
+      "mode": "compared",
+      "n": 5000,
+      "markers": 20000,
+      "speedup": 0.9816608301037303
+    },
+    "G_inverse_n5000_m20000": {
+      "fallback_seconds": 6.708262913860381,
+      "native_seconds": 6.764081703964621,
+      "mode": "compared",
+      "n": 5000,
+      "markers": 20000,
+      "method": "cholesky",
+      "speedup": 0.9917477652477906
+    },
+    "H_inverse_strict_n5000": {
+      "fallback_seconds": 6.5529508059844375,
+      "native_seconds": 6.534037318080664,
+      "mode": "compared",
+      "n": 5000,
+      "speedup": 1.002894609715717
+    },
+    "H_inverse_relaxed_n5000": {
+      "fallback_seconds": 6.331497033126652,
+      "native_seconds": 6.299421169795096,
+      "mode": "compared",
+      "n": 5000,
+      "speedup": 1.0050918747083233
+    }
+  }
+}

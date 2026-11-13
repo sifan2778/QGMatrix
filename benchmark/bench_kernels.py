@@ -95,7 +95,9 @@ def generate_plink(
     missing = rng.random((individual_count, marker_count)) < 0.01
     dosage[missing] = np.nan
     data = SnpData(
-        iid=[("family", str(index)) for index in range(individual_count)],
+        # IDs start at 1 to match the pedigree generator's ID space so the
+        # single-step H stages can pair A and G individuals directly.
+        iid=[("family", str(index + 1)) for index in range(individual_count)],
         sid=[f"m{index}" for index in range(marker_count)],
         val=dosage,
         pos=np.stack(

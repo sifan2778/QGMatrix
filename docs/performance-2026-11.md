@@ -10,6 +10,7 @@ C 内核、BLAS 原语修正与诊断分级改动在两个 CPU 架构上的正�
 |---|---|---|
 | HPC4 HET04（x86-64） | HOM03 提交 `het04` 分区 sbatch（16 核 / 28G，账号单节点半资源与 CPU-内存绑定限制） | Linux 7.0.0 / glibc 2.39，Python 3.12.12，numpy 2.3.5，`module load ifblup`（含 pysnptools、pytest），gcc |
 | 鲲鹏服务器（aarch64） | `ssh HUAWEI_Wangsonglin` 直接运行，OMP/OPENBLAS 32 线程 | Kunpeng aarch64，192 vCPU / 8 NUMA，Ubuntu 20.04，Python 3.13.9，numpy 1.26.4，scipy 1.15.3，gcc 9.4.2（无 pysnptools，基因型阶段跳过） |
+| SCNet 海光分区（x86-64 Hygon） | `ssh scnet`（cancon.hpccube.com:65023）提交 `kshdtest` 分区 sbatch（8 核 / 16G / 1×DCU，分区 QoS 强制每作业至少一张 DCU 卡，纯 CPU 任务照常运行） | Hygon C86 7185 32-core，CentOS 7（glibc 2.17），Python 3.12.16（Miniconda 2023 版 + conda-forge 环境），numpy 2.5.4，gcc 7.3（devtoolset-7） |
 
 ## 正确性证据（同一份 C 源码，两平台均 648 passed）
 
@@ -92,6 +93,28 @@ echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
 在内核启动参数加 `transparent_hugepage=always`（改 grub + 重启，影响全机
 其他用户，须由管理员评估后操作）。无 sudo 权限时，用 `benchmark/
 bench_da_stage.py` 类小阶段评估，或联系平台管理员。
+
+## x86-64 海光（Hygon C86 7185）实测（SCNet cancon/kshdtest，8 线程，--compare）
+
+同一份源码在 gcc 7.3 上以 `-march=native` 直接编译通过（无需 znver1 回退），
+`pytest -q` → **648 passed**（含原生内核逐位等价断言）。
+
+| 阶段 | n | 回退 (s) | 原生 (s) | 加速比 |
+|---|---|---|---|---|
+| A tabular 构建 | 10,000 | 4.40 | 4.31 | 1.02× |
+| A⁻¹ Henderson | 10,000 | 13.66 | 8.81 | **1.55×** |
+| D_A⁻¹ 全同胞压缩 | 10,000 | 47.58 | 7.42 | **6.41×** |
+| G VanRaden（dsyrk） | 2,000×4,000 | 1.06 | 1.04 | 1.02× |
+| D_G Vitezica（dsyrk） | 2,000×4,000 | 1.09 | 1.06 | 1.03× |
+| G⁻¹（cholesky） | 2,000×4,000 | 1.85 | 1.88 | 0.98× |
+
+至此三个 CPU 架构（Intel/AMD 系 x86-64、海光 C86 x86-64、鲲鹏 aarch64）均以
+同一份代码通过全部测试；数据文件 `docs/bench-het04-x86.json`、
+`docs/bench-kunpeng-aarch64.json`、`docs/bench-hygon-c86.json`。
+
+注意：SCNet cancon 区域系统为 CentOS 7（glibc 2.17），最新 Miniconda 安装器
+已要求 glibc ≥2.28，需使用 2023-xx 及更早的安装器版本再从 conda-forge 建
+Python 3.12 环境。
 
 ## 线程甜点（鲲鹏，dsyrk 6000×2000 / Cholesky 6000）
 

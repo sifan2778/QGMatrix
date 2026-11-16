@@ -1,0 +1,102 @@
+{
+  "platform": {
+    "machine": "aarch64",
+    "cpu_model": "Kunpeng 920 (aarch64)",
+    "numa_nodes": "8",
+    "python": "3.13.9",
+    "requested_threads": 8
+  },
+  "stages": {
+    "dsyrk_1t": {
+      "size": {
+        "n": 4000,
+        "m": 2000,
+        "kernel": "dsyrk",
+        "threads": 1
+      },
+      "seconds": 3.395,
+      "cpu_percent": 100.1,
+      "peak_rss_mb": 255.7,
+      "gflops": 9.4
+    },
+    "dsyrk": {
+      "size": {
+        "n": 4000,
+        "m": 2000,
+        "kernel": "dsyrk",
+        "threads": 8
+      },
+      "seconds": 0.515,
+      "cpu_percent": 99.5,
+      "peak_rss_mb": 332.8,
+      "gflops": 62.2
+    },
+    "dgemm": {
+      "size": {
+        "n": 4000,
+        "k": 2000,
+        "kernel": "dgemm",
+        "threads": 8
+      },
+      "seconds": 1.146,
+      "cpu_percent": 96.7,
+      "peak_rss_mb": 538.8,
+      "gflops": 55.8
+    },
+    "cholesky": {
+      "size": {
+        "n": 4000,
+        "kernel": "dpotrf",
+        "threads": 8
+      },
+      "seconds": 0.507,
+      "cpu_percent": 77.1,
+      "peak_rss_mb": 630.5,
+      "gflops": 42.1
+    },
+    "inverse": {
+      "size": {
+        "n": 3000,
+        "kernel": "cho_factor+cho_solve",
+        "threads": 8
+      },
+      "seconds": 1.22,
+      "cpu_percent": 93.8,
+      "peak_rss_mb": 767.6,
+      "gflops": 29.5
+    },
+    "g_build": {
+      "size": {
+        "individuals": 2000,
+        "markers": 4000,
+        "kernel": "vanraden dsyrk pipeline",
+        "threads": 8
+      },
+      "seconds": 1.757,
+      "cpu_percent": 112.1,
+      "peak_rss_mb": 808.3
+    },
+    "dg_build": {
+      "size": {
+        "individuals": 2000,
+        "markers": 4000,
+        "kernel": "vitezica dsyrk pipeline",
+        "threads": 8
+      },
+      "seconds": 1.756,
+      "cpu_percent": 121.0,
+      "peak_rss_mb": 806.9
+    },
+    "g_inverse": {
+      "size": {
+        "individuals": 2000,
+        "markers": 4000,
+        "kernel": "auto (cholesky/woodbury)",
+        "threads": 8
+      },
+      "seconds": 2.729,
+      "cpu_percent": 105.4,
+      "peak_rss_mb": 811.3
+    }
+  }
+}

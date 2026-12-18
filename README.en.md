@@ -291,41 +291,6 @@ python -c "from qgmatrix import _accel; print(_accel.native_status())"
 
 The distributed wheel stays pure Python; the C kernels are never part of a release.
 
-## Running on an HPC Cluster
-
-Using HPC4 as the example (submit Slurm jobs through the HOM03 login node). Save the template as `smoke.sbatch` and adjust partition, cores, memory, and time limit as needed:
-
-```bash
-#!/usr/bin/env bash
-#SBATCH --job-name=qgmatrix
-#SBATCH --partition=het01
-#SBATCH --nodes=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=16G
-#SBATCH --time=01:00:00
-#SBATCH --output=slurm-%x-%j.out
-#SBATCH --error=slurm-%x-%j.err
-set -euo pipefail
-source /opt/Modules/current/init/bash
-module purge
-module load ifblup
-export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
-export OPENBLAS_NUM_THREADS="$SLURM_CPUS_PER_TASK"
-cd "$SLURM_SUBMIT_DIR"
-
-qgmatrix build_A --pedigree data/pedigree.txt --out output/A.npz
-```
-
-Submit and monitor:
-
-```bash
-sbatch smoke.sbatch
-squeue -u "$USER"
-sacct -X -j <jobid> -o JobID,State,Elapsed,ExitCode
-```
-
-Logs are written to `slurm-<name>-<jobid>.out/.err` in the submission directory. Reinitialize Modules inside every job; do not run long computations in the login shell.
-
 ## Repository Layout
 
 ```text

@@ -291,41 +291,6 @@ python -c "from qgmatrix import _accel; print(_accel.native_status())"
 
 发布 wheel 始终是纯 Python，C 内核不进入发布包。
 
-## 在 HPC 集群上运行
-
-以 HPC4 为例（经 HOM03 登录节点提交 Slurm 作业）。将模板保存为 `smoke.sbatch`，按需调整分区、核数、内存与时限：
-
-```bash
-#!/usr/bin/env bash
-#SBATCH --job-name=qgmatrix
-#SBATCH --partition=het01
-#SBATCH --nodes=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=16G
-#SBATCH --time=01:00:00
-#SBATCH --output=slurm-%x-%j.out
-#SBATCH --error=slurm-%x-%j.err
-set -euo pipefail
-source /opt/Modules/current/init/bash
-module purge
-module load ifblup
-export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
-export OPENBLAS_NUM_THREADS="$SLURM_CPUS_PER_TASK"
-cd "$SLURM_SUBMIT_DIR"
-
-qgmatrix build_A --pedigree data/pedigree.txt --out output/A.npz
-```
-
-提交与查看：
-
-```bash
-sbatch smoke.sbatch
-squeue -u "$USER"
-sacct -X -j <作业号> -o JobID,State,Elapsed,ExitCode
-```
-
-日志写在提交目录的 `slurm-<名称>-<作业号>.out/.err`。每个作业内重新初始化 Modules；不要在登录 shell 运行长计算。
-
 ## 仓库结构
 
 ```text

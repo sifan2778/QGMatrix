@@ -277,8 +277,8 @@ print(relative_residual(K, x, b))
 
 - 单个 n×n float64 矩阵占约 `8·n²` 字节：10,000² 约 0.8 GB，30,000² 约 7.2 GB。实际峰值更高，输入、分解、逆与中间量会同时存在。
 - 稠密求逆的输出本身就是 n² 个值，无法低于该下界。只需要 `K⁻¹b` 时，用 `pcg_solve` 配合 `matvec`，不要生成完整逆。
-- BLAS 阶段（G/D_G 构建、Cholesky）受线程数影响，多核机器上用 `OPENBLAS_NUM_THREADS` 与 `OMP_NUM_THREADS` 控制。多路 aarch64 服务器上建议先用 `benchmark/thread_sweep.py` 扫描确定合适的线程数。
-- ARM 服务器跑 n ≥ 2×10⁴ 的大矩阵前，检查透明大页：`cat /sys/kernel/mm/transparent_hugepage/enabled`，期望 `[always]`。默认 `madvise` 时跨步写密集的阶段会明显偏慢；有权限时可临时启用、任务结束后恢复，操作步骤见 `docs/performance-2026-11.md`。
+- BLAS 阶段（G/D_G 构建、Cholesky）受线程数影响，用 `OPENBLAS_NUM_THREADS` 与 `OMP_NUM_THREADS` 控制。线程数按物理核设置：启用超线程的机器上线程数不超过物理核数，多路服务器上不超过单个 NUMA 节点的核数。
+- ARM 平台使用较新的 NumPy（建议 2.4 及以上）。在 Kunpeng 920 上，系统自带的 NumPy 1.26.4 软件栈会使 `build_DA_inverse` 明显变慢，换用 2.4.6 后不存在这一问题。
 
 ### 可选原生内核
 
@@ -306,7 +306,6 @@ qgmatrix/            主包（构建、求逆、I/O、CLI、provenance）
 ├── cli.py           命令行入口
 ├── _accel.py        可选原生内核加载器
 └── _native/         C 内核源码
-benchmark/           基准脚本
 tests/               测试套件
 build_all_matrices.py / matrix_inverse.py   旧脚本兼容入口
 docs/                补充文档

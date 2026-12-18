@@ -21,3 +21,7 @@ slurm_logs/
 slurm-*.out
 slurm-*.err
 handoff_demo/
+
+# Native kernels are compiled on the target machine and are platform-specific.
+qgmatrix/_native_core*.so
+qgmatrix/_native_core*.pyd

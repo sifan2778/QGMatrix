@@ -277,8 +277,8 @@ Numerical note: `max_residual` is a quality gate, not a tolerance knob. An ill-c
 
 - One n×n float64 matrix occupies about `8·n²` bytes: 10,000² is roughly 0.8 GB, 30,000² about 7.2 GB. Peak usage is higher because inputs, factorizations, inverses, and temporaries coexist.
 - A dense inverse has n² output values and cannot go below that bound. When only `K⁻¹b` is needed, use `pcg_solve` with a `matvec` instead of forming the full inverse.
-- BLAS-bound stages (G/D_G construction, Cholesky) scale with thread count; control them through `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS`. On multi-socket aarch64 servers, sweep the thread count first with `benchmark/thread_sweep.py`.
-- Before running matrices with n ≥ 2×10⁴ on ARM servers, check transparent hugepages: `cat /sys/kernel/mm/transparent_hugepage/enabled`, expecting `[always]`. With the default `madvise`, stride-heavy stages are markedly slower; if you have permission, enable it temporarily and restore it after the job (see `docs/performance-2026-11.md`).
+- BLAS-bound stages (G/D_G construction, Cholesky) scale with thread count; control them through `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS`. Set the thread count by physical cores: no more than the physical core count on machines with hyper-threading, and no more than the cores of one NUMA node on multi-socket servers.
+- On ARM platforms use a recent NumPy (2.4 or newer recommended). On Kunpeng 920 the system NumPy 1.26.4 stack makes `build_DA_inverse` markedly slower; NumPy 2.4.6 does not show this.
 
 ### Optional native kernels
 
@@ -306,7 +306,6 @@ qgmatrix/            main package (builders, inverses, I/O, CLI, provenance)
 ├── cli.py           command-line entry point
 ├── _accel.py        optional native-kernel loader
 └── _native/         C kernel sources
-benchmark/           benchmark scripts
 tests/               test suite
 build_all_matrices.py / matrix_inverse.py   legacy script entry points
 docs/                supplementary documentation

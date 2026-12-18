@@ -1,8 +1,8 @@
-# Quantitative Genetics Matrix Toolkit（qgmatrix）
+# Quantitative Genetics Matrix Toolkit（QGMatrix）
 
 [English](README.en.md) | 简体中文
 
-qgmatrix 是一个数量遗传学关系矩阵工具包。它从系谱和基因型数据构建七类关系矩阵，提供精确的稠密矩阵求逆，以及 CG/PCG 线性系统求解。全部计算在 CPU 上完成，数值内核调用 NumPy/SciPy 链接的 BLAS/LAPACK。
+QGMatrix 是一个数量遗传学关系矩阵工具包。它从系谱和基因型数据构建七类关系矩阵，提供精确的稠密矩阵求逆，以及 CG/PCG 线性系统求解。全部计算在 CPU 上完成，数值内核调用 NumPy/SciPy 链接的 BLAS/LAPACK。
 
 ## 功能总览
 

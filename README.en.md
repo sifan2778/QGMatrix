@@ -1,8 +1,8 @@
-# Quantitative Genetics Matrix Toolkit (qgmatrix)
+# Quantitative Genetics Matrix Toolkit (QGMatrix)
 
 English | [简体中文](README.md)
 
-qgmatrix is a relationship-matrix toolkit for quantitative genetics. It builds seven relationship matrices from pedigree and genotype data, computes exact dense matrix inverses, and solves linear systems with CG/PCG. All computation runs on the CPU; numerical kernels call the BLAS/LAPACK backend linked into NumPy/SciPy.
+QGMatrix is a relationship-matrix toolkit for quantitative genetics. It builds seven relationship matrices from pedigree and genotype data, computes exact dense matrix inverses, and solves linear systems with CG/PCG. All computation runs on the CPU; numerical kernels call the BLAS/LAPACK backend linked into NumPy/SciPy.
 
 ## Feature Overview
 

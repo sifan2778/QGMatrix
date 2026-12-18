@@ -7,6 +7,7 @@ name = "quantitative-genetics-matrix-toolkit"
 version = "0.2.0"
 description = "Quantitative Genetics Matrix Toolkit: relationship-matrix construction and linear-system utilities for animal breeding"
 readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",

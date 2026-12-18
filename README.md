@@ -311,3 +311,7 @@ tests/               测试套件
 build_all_matrices.py / matrix_inverse.py   旧脚本兼容入口
 docs/                补充文档
 ```
+
+## 许可证
+
+QGMatrix 采用 [MIT 许可证](LICENSE)。

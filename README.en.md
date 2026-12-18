@@ -311,3 +311,7 @@ tests/               test suite
 build_all_matrices.py / matrix_inverse.py   legacy script entry points
 docs/                supplementary documentation
 ```
+
+## License
+
+QGMatrix is distributed under the [MIT License](LICENSE).

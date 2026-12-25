@@ -1,0 +1,17 @@
+RUNOP --blup
+COM Synthetic H matched model
+DAT pheno.txt
+ animal 6
+ fixed 1
+ record
+end
+ANAL UNI
+MODEL
+ RAN animal GIN
+ FIX fixed
+ TR record
+END
+VAR animal 1
+0.5
+VAR error 1
+0.5

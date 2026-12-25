@@ -4,6 +4,8 @@ English | [简体中文](README.md)
 
 QGMatrix is a relationship-matrix toolkit for quantitative genetics. It builds seven relationship matrices from pedigree and genotype data, computes exact dense matrix inverses, and solves linear systems with CG/PCG. All computation runs on the CPU; numerical kernels call the BLAS/LAPACK backend linked into NumPy/SciPy.
 
+[Run the single-step example](examples/single_step/) to build an inverse, verify animal order and export inputs for BLUPF90+ and WOMBAT.
+
 ## Feature Overview
 
 | Matrix / feature | Input | Method | Output size |
